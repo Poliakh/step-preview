@@ -1,0 +1,7 @@
+deps/
+build-win/
+build-linux/
+build-msvc/
+out/
+installer/payload/
+installer/*.exe
