@@ -101,6 +101,9 @@ LangString OLD_THUMB   ${LANG_ENGLISH}   "Removing the old stand-alone A3D STEP 
 LangString OLD_PREV    ${LANG_RUSSIAN}   "Убираю экспериментальную регистрацию 3D-просмотра из профиля пользователя..."
 LangString OLD_PREV    ${LANG_UKRAINIAN} "Прибираю експериментальну реєстрацію 3D-перегляду з профілю користувача..."
 LangString OLD_PREV    ${LANG_ENGLISH}   "Removing the experimental per-user 3D preview registration..."
+LangString STOP_HOST   ${LANG_RUSSIAN}   "Перезапускаю область просмотра Windows (prevhost.exe)..."
+LangString STOP_HOST   ${LANG_UKRAINIAN} "Перезапускаю область перегляду Windows (prevhost.exe)..."
+LangString STOP_HOST   ${LANG_ENGLISH}   "Restarting the Windows preview host (prevhost.exe)..."
 
 ; ---------------------------------------------------------------------------
 Function .onInit
@@ -142,6 +145,16 @@ FunctionEnd
     WriteRegStr HKLM "${APP_KEY}\ProgIds\${BAK}" "$0" "1"
     WriteRegStr HKLM "Software\Classes\$0\ShellEx\${IID}" "" "${CLSID}"
   ${EndIf}
+!macroend
+
+; prevhost.exe keeps a preview DLL loaded for as long as it runs (often days), so an
+; old copy would go on serving previews, with its old converter, after an update.
+; Stop the hosts that have one of our preview DLLs loaded; Windows starts a new host
+; on the next preview. 64-bit PowerShell (Sysnative) is needed to see 64-bit modules.
+!macro StopPreviewHosts
+  DetailPrint "$(STOP_HOST)"
+  nsExec::Exec `"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "Get-Process prevhost -ErrorAction SilentlyContinue | Where-Object { $$_.Modules.FileName -match 'step-preview' } | Stop-Process -Force"`
+  Pop $0
 !macroend
 
 ; Remove our handler from one extension (only if it is still ours).
@@ -234,6 +247,7 @@ SectionEnd
 Section "$(SEC_PREV)" SecPrev
   SetRegView 64
 
+  !insertmacro StopPreviewHosts
   DetailPrint "$(OLD_PREV)"
   DeleteRegKey HKCU "Software\Classes\CLSID\${PREV_CLSID}"
   DeleteRegKey HKCU "Software\Classes\CLSID\${PREV_V1}"
@@ -370,6 +384,7 @@ Section "Uninstall"
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 
   ; Explorer / prevhost may still hold the DLLs: delete on reboot if needed.
+  !insertmacro StopPreviewHosts
   !insertmacro UnFile "stepthumb.dll"
   !insertmacro UnFile "stepthumb-render.exe"
   !insertmacro UnFile "step-preview-2.dll"

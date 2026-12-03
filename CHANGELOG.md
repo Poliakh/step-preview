@@ -30,6 +30,9 @@ Parasolid X_T / X_B files get the same thumbnails and 3D preview as STEP.
 - `stepthumb-render.exe` and `step-mesh.exe` are now one program built from the same source with MSVC.
   The Visual C++ runtime is installed with the core files, since both need it.
 - Preview pane messages no longer say "STEP", because they are shown for X_T files too.
+- Install and uninstall stop the Windows preview hosts (`prevhost.exe`) that have the preview DLL
+  loaded. A host can run for days and would keep serving the old DLL and converter after an update
+  (seen here: X_T previews stayed empty while STEP worked).
 
 ### Known limits
 - Variable-radius blends whose boundary curves are defined on the blend itself are not converted;
