@@ -52,7 +52,19 @@
 #include <chrono>
 #include <cstdint>
 
+#include <filesystem>
+
+#include "../xt/xt_build.h"
+#include "../xt/xt_reader.h"
+
 #ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 #include <fcntl.h>
 #include <io.h>
 #define DUP _dup
@@ -90,7 +102,64 @@ struct Mesh {
 };
 
 // ---------------------------------------------------------------- loading
-bool readStep(const std::string& in, const std::string& data, TopoDS_Shape& shape, bool& yUp) {
+// Folder of this executable: X_T schema files may be placed in <exeDir>\schema.
+std::string exeDir() {
+#ifdef _WIN32
+  wchar_t buf[MAX_PATH];
+  DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH);
+  if (n == 0 || n >= MAX_PATH) return std::string();
+  return std::filesystem::path(std::wstring(buf, n)).parent_path().u8string();
+#else
+  return std::string();
+#endif
+}
+
+// Time for reading and converting an X_T file, counted from the start of the program.
+// The callers kill this process after 45 s (thumbnail) or 60 s (preview); when the
+// time is up, the bodies converted so far are shown instead of nothing.
+static double g_xtSeconds = 28;
+static const auto g_start = std::chrono::steady_clock::now();
+
+// Parasolid transmit file (.x_t / .x_b): own reader (src/xt) + OCCT geometry.
+bool readXt(const std::string& in, std::string& data, TopoDS_Shape& shape) {
+  if (in != "-") {
+    std::ifstream f(in, std::ios::binary);
+    data.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+  }
+  xt::File file;
+  std::string err;
+  if (!xt::read(data, xt::schemaDirs(exeDir()), file, err)) {
+    std::fprintf(stderr, "X_T: %s\n", err.c_str());
+    return false;
+  }
+  data.clear();
+  data.shrink_to_fit();
+  xt::BuildStats stats;
+  const double used = std::chrono::duration<double>(std::chrono::steady_clock::now() - g_start).count();
+  if (!xt::build(file, shape, stats, err, std::max(1.0, g_xtSeconds - used))) {
+    std::fprintf(stderr, "X_T: %s\n", err.c_str());
+    return false;
+  }
+  return true;
+}
+
+bool readStep(const std::string& in, std::string& data, TopoDS_Shape& shape, bool& yUp) {
+  // Orientation heuristic: SolidWorks / Creo / Inventor export Y-up, most others Z-up.
+  std::string head;
+  if (in == "-") head = data.substr(0, 4096);
+  else {
+    std::ifstream f(in, std::ios::binary);
+    head.resize(4096);
+    f.read(&head[0], 4096);
+    head.resize((size_t)f.gcount());
+  }
+  std::string low = head;
+  std::transform(low.begin(), low.end(), low.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+  yUp = low.find("solidworks") != std::string::npos || low.find("swstep") != std::string::npos ||
+        low.find("creo") != std::string::npos || low.find("pro/engineer") != std::string::npos ||
+        low.find("inventor") != std::string::npos;
+  if (xt::looksLikeXt(head)) return readXt(in, data, shape);
+
   STEPControl_Reader reader;
   // A fixed, coarse-ish precision (0.01 mm) makes shape healing during transfer
   // dramatically faster on large files (30 s -> 2.5 s on a 11 MB part); this is
@@ -107,23 +176,7 @@ bool readStep(const std::string& in, const std::string& data, TopoDS_Shape& shap
   if (st != IFSelect_RetDone) return false;
   reader.TransferRoots();
   shape = reader.OneShape();
-  if (shape.IsNull()) return false;
-
-  // Orientation heuristic: SolidWorks / Creo / Inventor export Y-up, most others Z-up.
-  std::string head;
-  if (in == "-") head = data.substr(0, 4096);
-  else {
-    std::ifstream f(in, std::ios::binary);
-    head.resize(4096);
-    f.read(&head[0], 4096);
-    head.resize((size_t)f.gcount());
-  }
-  std::string low = head;
-  std::transform(low.begin(), low.end(), low.begin(), [](unsigned char c) { return (char)std::tolower(c); });
-  yUp = low.find("solidworks") != std::string::npos || low.find("swstep") != std::string::npos ||
-        low.find("creo") != std::string::npos || low.find("pro/engineer") != std::string::npos ||
-        low.find("inventor") != std::string::npos;
-  return true;
+  return !shape.IsNull();
 }
 
 // ---------------------------------------------------------------- meshing
@@ -134,7 +187,10 @@ void buildMesh(const TopoDS_Shape& shape, Mesh& m) {
   double xmin, ymin, zmin, xmax, ymax, zmax;
   box.Get(xmin, ymin, zmin, xmax, ymax, zmax);
   double diag = std::sqrt((xmax - xmin) * (xmax - xmin) + (ymax - ymin) * (ymax - ymin) + (zmax - zmin) * (zmax - zmin));
-  BRepMesh_IncrementalMesh mesher(shape, diag * 0.0015, Standard_False, 0.35, Standard_True);
+  // X_T shapes come already meshed body by body (see xt::build).
+  if (!xt::hasTriangulation(shape)) {
+    BRepMesh_IncrementalMesh mesher(shape, diag * 0.0015, Standard_False, 0.35, Standard_True);
+  }
 
   for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
     const TopoDS_Face& face = TopoDS::Face(ex.Current());
@@ -443,6 +499,7 @@ int main(int argc, char** argv) {
   }
   std::string in = argv[1], out = argv[2];
   const bool meshOutput = out == "--mesh";
+  if (meshOutput) g_xtSeconds = 45;
   int size = argc > 3 ? std::atoi(argv[3]) : 256;
   size = std::max(16, std::min(1024, size));
 
@@ -475,7 +532,7 @@ int main(int argc, char** argv) {
     };
     TopoDS_Shape shape;
     bool yUp = false;
-    if (!readStep(in, data, shape, yUp)) { std::fprintf(stderr, "cannot read STEP\n"); return 3; }
+    if (!readStep(in, data, shape, yUp)) { std::fprintf(stderr, "cannot read model\n"); return 3; }
     data.clear(); data.shrink_to_fit();
     lap("read+transfer");
     Mesh mesh;

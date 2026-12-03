@@ -3,6 +3,38 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [2.1.0] — 2026-12-03
+
+Parasolid X_T / X_B files get the same thumbnails and 3D preview as STEP.
+
+### Added
+- Parasolid transmit-file reader (`src/xt`), written from the public *Parasolid XT Format Reference*.
+  It needs no Parasolid, SolidWorks or schema files: the node layouts are a built-in table of format
+  facts (`src/xt/xt_schema_data.inc`, made by `tools/gen_xt_schema.py`), plus the schema changes that
+  newer files carry inside them.
+  - Text `.x_t` / `.xmt_txt` and binary `.x_b` / `.xmt_bin`, Parasolid 8 and newer.
+  - Bodies, assemblies and part lists; analytic surfaces and curves, NURBS, surfaces of revolution
+    and extrusion, offsets, rolling-ball blends, intersection curves and SP-curves.
+  - Topology is rebuilt with shared edges and healed with Open CASCADE before meshing.
+  - Faces that healing leaves unusable (boundaries winding over many periods, triangles far
+    outside the part, nothing to mesh) are left out instead of stalling the mesher.
+  - A time limit (28 s for a thumbnail, 45 s for the preview): a very large file shows the bodies
+    converted by then instead of nothing. Faces are meshed one at a time so the limit holds.
+- Installer component **Parasolid X_T / X_B files**: registers both handlers on `.x_t`, `.x_b`,
+  `.xmt_txt` and `.xmt_bin`, with the same backup and restore of other programs' handlers.
+- `xt-dump.exe` (developer tool, not installed): reads X_T / X_B files and reports what was converted.
+- MSVC targets for the thumbnail handler and renderer, so `scripts\windows\build-all.cmd` builds
+  everything the installer needs.
+
+### Changed
+- `stepthumb-render.exe` and `step-mesh.exe` are now one program built from the same source with MSVC.
+  The Visual C++ runtime is installed with the core files, since both need it.
+- Preview pane messages no longer say "STEP", because they are shown for X_T files too.
+
+### Known limits
+- Variable-radius blends whose boundary curves are defined on the blend itself are not converted;
+  such a face may show a small gap. It is rare (well under 1 % of faces in the files tested).
+
 ## [2.0.0] — 2026-12-02
 
 Thumbnails and the interactive 3D preview combined into one program, **A3D STEP Preview**.

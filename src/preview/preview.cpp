@@ -1,8 +1,8 @@
-// A3D STEP 3D Preview — interactive preview pane handler for .step / .stp files.
+// A3D STEP 3D Preview — interactive preview pane handler for .step / .stp and Parasolid .x_t / .x_b files.
 //
 // Registered as IPreviewHandler (CLSID {3B967527-0491-4CED-93A2-E79B3018C612}) and
 // hosted by Windows in prevhost.exe. The DLL contains no CAD code: it streams the
-// STEP file to step-mesh.exe (Open CASCADE, separate process with a 60 s timeout,
+// model file to step-mesh.exe (Open CASCADE, separate process with a 60 s timeout,
 // 2 GiB memory limit and 128 MiB input limit), reads back a triangle mesh in the
 // "SMP1" format (see src/renderer/step_render.cpp, --mesh mode) and shows it in
 // an OpenGL window that can be rotated and zoomed with the mouse.
@@ -57,7 +57,7 @@ static bool readExact(HANDLE pipe,void* dst,size_t size){
 
 // ---- The preview handler itself.
 // Explorer calls Initialize(stream) with the selected file, then SetWindow/SetRect
-// and DoPreview. The STEP data goes to step-mesh.exe on a worker thread; the mesh
+// and DoPreview. The file data goes to step-mesh.exe on a worker thread; the mesh
 // comes back over a pipe and is drawn with OpenGL in a child window. Mouse drag
 // turns the model (quaternion orbit, no tilt limit), the wheel zooms, double-click
 // or Home resets the view, arrow keys rotate in steps.
@@ -90,7 +90,7 @@ class Preview final:public IPreviewHandler,public IInitializeWithStream,public I
         else return DefWindowProcW(hwnd,msg,wp,lp);
         InvalidateRect(hwnd,nullptr,FALSE);return 0;
       case WM_TIMER:
-        if(p->done){if(p->worker.joinable())p->worker.join();p->model=std::move(p->pending);KillTimer(hwnd,1);SetWindowTextW(hwnd,p->model.indices.empty()?L"STEP preview error":L"STEP model ready");InvalidateRect(hwnd,nullptr,FALSE);}
+        if(p->done){if(p->worker.joinable())p->worker.join();p->model=std::move(p->pending);KillTimer(hwnd,1);SetWindowTextW(hwnd,p->model.indices.empty()?L"Preview error":L"Model ready");InvalidateRect(hwnd,nullptr,FALSE);}
         else if(!p->timedOut && GetTickCount64()-p->started>60000){p->timedOut=true;p->kill();}
         return 0;
     }
@@ -99,7 +99,7 @@ class Preview final:public IPreviewHandler,public IInitializeWithStream,public I
   void reset(){orientation=Rotation::axis(-60,1,0,0)*Rotation::axis(45,0,0,1);zoom=1;InvalidateRect(window,nullptr,FALSE);}
   void kill(){cancel=true;std::lock_guard<std::mutex> lock(mutex);if(child)TerminateProcess(child,9);}
   void load(std::vector<char> bytes){
-    try{loadInner(bytes);}catch(...){error=L"Unable to load this STEP model.";}
+    try{loadInner(bytes);}catch(...){error=L"Unable to load this model.";}
     done=true;
   }
   void loadInner(const std::vector<char>& bytes){
@@ -141,14 +141,14 @@ class Preview final:public IPreviewHandler,public IInitializeWithStream,public I
     while(offset<bytes.size() && !cancel){DWORD n=0;if(!WriteFile(inputW.h,bytes.data()+offset,(DWORD)std::min<size_t>(65536,bytes.size()-offset),&n,nullptr)||!n)break;offset+=n;}
     inputW.close();
     uint32_t head[4]{};
-    if(cancel || offset!=bytes.size() || !readExact(outputR.h,head,sizeof(head)) || head[0]!=0x31504D53 || !head[1] || head[1]>2000000 || !head[2] || head[2]>12000000 || head[2]%3 || head[3]>1){error=L"Invalid, unsupported or overly complex STEP file.";return;}
+    if(cancel || offset!=bytes.size() || !readExact(outputR.h,head,sizeof(head)) || head[0]!=0x31504D53 || !head[1] || head[1]>2000000 || !head[2] || head[2]>12000000 || head[2]%3 || head[3]>1){error=L"Invalid, unsupported or overly complex model file.";return;}
     Model result;result.vertices.resize(head[1]);result.indices.resize(head[2]);
-    if(!readExact(outputR.h,result.vertices.data(),result.vertices.size()*sizeof(Vertex))||!readExact(outputR.h,result.indices.data(),result.indices.size()*4)){error=L"STEP conversion did not finish.";return;}
+    if(!readExact(outputR.h,result.vertices.data(),result.vertices.size()*sizeof(Vertex))||!readExact(outputR.h,result.indices.data(),result.indices.size()*4)){error=L"Model conversion did not finish.";return;}
     if(WaitForSingleObject(process.h,5000)!=WAIT_OBJECT_0){error=L"Renderer did not exit.";return;}
-    DWORD code=1;GetExitCodeProcess(process.h,&code);if(code || cancel){error=L"STEP conversion stopped.";return;}
+    DWORD code=1;GetExitCodeProcess(process.h,&code);if(code || cancel){error=L"Model conversion stopped.";return;}
     float lo[3]={FLT_MAX,FLT_MAX,FLT_MAX},hi[3]={-FLT_MAX,-FLT_MAX,-FLT_MAX};
     for(auto& v:result.vertices){
-      float* f=&v.x;for(int j=0;j<6;++j)if(!std::isfinite(f[j])){error=L"Invalid STEP geometry.";return;}
+      float* f=&v.x;for(int j=0;j<6;++j)if(!std::isfinite(f[j])){error=L"Invalid model geometry.";return;}
       if(head[3]){std::swap(v.y,v.z);v.z=-v.z;std::swap(v.ny,v.nz);v.nz=-v.nz;}
       for(int j=0;j<3;++j){lo[j]=std::min(lo[j],f[j]);hi[j]=std::max(hi[j],f[j]);}
     }
@@ -174,7 +174,7 @@ class Preview final:public IPreviewHandler,public IInitializeWithStream,public I
       glDrawElements(GL_TRIANGLES,(GLsizei)model.indices.size(),GL_UNSIGNED_INT,model.indices.data());
       glDisableClientState(GL_VERTEX_ARRAY);glDisableClientState(GL_NORMAL_ARRAY);SwapBuffers(dc);wglMakeCurrent(nullptr,nullptr);
     }else{FillRect(ps.hdc,&r,(HBRUSH)(COLOR_WINDOW+1));SetBkMode(ps.hdc,TRANSPARENT);SetTextColor(ps.hdc,RGB(55,65,80));
-      const wchar_t* text=!gl?L"OpenGL initialization failed.":timedOut?L"STEP loading timed out (60 seconds).":done?error.c_str():L"Loading STEP model...";
+      const wchar_t* text=!gl?L"OpenGL initialization failed.":timedOut?L"Model loading timed out (60 seconds).":done?error.c_str():L"Loading model...";
       DrawTextW(ps.hdc,text,-1,&r,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
     }
     if(!model.indices.empty()){RECT hint{8,8,width-8,32};SetBkMode(ps.hdc,TRANSPARENT);SetTextColor(ps.hdc,RGB(45,55,70));DrawTextW(ps.hdc,L"Drag: rotate  |  Wheel: zoom  |  Double-click: reset",-1,&hint,DT_LEFT|DT_SINGLELINE|DT_END_ELLIPSIS);}
@@ -201,7 +201,7 @@ public:
       LARGE_INTEGER zero{};stream->Seek(zero,STREAM_SEEK_SET,nullptr);std::vector<char> bytes;char buffer[65536];ULONG count;
       for(;;){HRESULT hr=stream->Read(buffer,sizeof(buffer),&count);if(FAILED(hr))return hr;if(!count)break;if(bytes.size()+count>128ull*1024*1024)return HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE);bytes.insert(bytes.end(),buffer,buffer+count);}
       WNDCLASSW wc{};wc.style=CS_OWNDC|CS_DBLCLKS;wc.lpfnWndProc=windowProc;wc.hInstance=module;wc.lpszClassName=L"A3DInteractivePreviewV1";wc.hCursor=LoadCursor(nullptr,IDC_ARROW);RegisterClassW(&wc);
-      window=CreateWindowW(wc.lpszClassName,L"STEP interactive preview",WS_CHILD|WS_VISIBLE|WS_TABSTOP,rect.left,rect.top,rect.right-rect.left,rect.bottom-rect.top,parent,nullptr,module,this);
+      window=CreateWindowW(wc.lpszClassName,L"3D model preview",WS_CHILD|WS_VISIBLE|WS_TABSTOP,rect.left,rect.top,rect.right-rect.left,rect.bottom-rect.top,parent,nullptr,module,this);
       if(!window)return E_FAIL;dc=GetDC(window);PIXELFORMATDESCRIPTOR pfd{};pfd.nSize=sizeof(pfd);pfd.nVersion=1;pfd.dwFlags=PFD_DRAW_TO_WINDOW|PFD_SUPPORT_OPENGL|PFD_DOUBLEBUFFER;pfd.iPixelType=PFD_TYPE_RGBA;pfd.cColorBits=24;pfd.cDepthBits=24;
       int format=ChoosePixelFormat(dc,&pfd);if(format && SetPixelFormat(dc,format,&pfd))gl=wglCreateContext(dc);
       if(!gl){InvalidateRect(window,nullptr,FALSE);return S_OK;}

@@ -1,8 +1,10 @@
 @echo off
-rem Windows (MSVC) build of the interactive 3D preview:
+rem Windows (MSVC) build of the Explorer handlers:
 rem   build-msvc\step-preview-2.dll  - Explorer preview pane handler
-rem   build-msvc\step-mesh.exe       - STEP -> triangle mesh converter (Open CASCADE)
+rem   build-msvc\step-mesh.exe       - STEP / X_T / X_B -> triangle mesh converter (Open CASCADE)
 rem   build-msvc\preview-test.exe    - stand-alone test window / self-test
+rem   build-msvc\stepthumb.dll        - Explorer thumbnail handler
+rem   build-msvc\stepthumb-render.exe - model -> thumbnail picture (same converter as step-mesh)
 rem
 rem Needs Visual Studio 2022+ (or Build Tools) with "Desktop development with C++"
 rem (it includes CMake and Ninja). The first run downloads and builds a minimal static
@@ -32,6 +34,6 @@ if not exist "deps\occt-msvc\inc\Standard.hxx" (
 
 rem 3. The preview DLL, the converter and the test window
 cmake -S . -B build-msvc -G Ninja -DCMAKE_BUILD_TYPE=Release -DOCCT_ROOT="%CD%/deps/occt-msvc" || exit /b 1
-cmake --build build-msvc --parallel --target step-preview step-mesh preview-test || exit /b 1
+cmake --build build-msvc --parallel --target step-preview step-mesh preview-test stepthumb stepthumb-render || exit /b 1
 echo.
-echo Done: build-msvc\step-preview-2.dll, step-mesh.exe, preview-test.exe
+echo Done: build-msvc\step-preview-2.dll, step-mesh.exe, preview-test.exe, stepthumb.dll, stepthumb-render.exe

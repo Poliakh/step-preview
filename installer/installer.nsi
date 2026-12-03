@@ -1,6 +1,7 @@
 ﻿; A3D STEP Preview — one installer for:
 ;   * A3D STEP Thumbnails 1.0.0   (thumbnail handler, stepthumb.dll + stepthumb-render.exe)
 ;   * STEP Interactive Preview v2 (preview pane handler, step-preview-2.dll + step-mesh.exe)
+;   * Parasolid .x_t / .x_b (the same two handlers registered on those extensions)
 ; Build on Windows:  installer\build.cmd
 ;   1. collect-payload.ps1 copies the built binaries, the VC++ runtime, licenses and
 ;      ПРОЧИТАЙ.txt into installer\payload\ (not stored in git).
@@ -10,9 +11,10 @@ Unicode true
 !include "x64.nsh"
 !include "LogicLib.nsh"
 !include "FileFunc.nsh"
+!include "Sections.nsh"
 
 !ifndef VERSION
-  !define VERSION "2.0.0"
+  !define VERSION "2.1.0"
 !endif
 !define PAYLOAD "payload"
 
@@ -84,6 +86,12 @@ LangString DESC_THUMB  ${LANG_ENGLISH}   "Part thumbnails for .step and .stp fil
 LangString DESC_PREV   ${LANG_RUSSIAN}   "Область просмотра (Alt+P): вращение мышью, масштаб колесом."
 LangString DESC_PREV   ${LANG_UKRAINIAN} "Область перегляду (Alt+P): обертання мишею, масштаб коліщатком."
 LangString DESC_PREV   ${LANG_ENGLISH}   "Preview pane (Alt+P): drag to rotate, wheel to zoom."
+LangString SEC_XT      ${LANG_RUSSIAN}   "Файлы Parasolid X_T / X_B"
+LangString SEC_XT      ${LANG_UKRAINIAN} "Файли Parasolid X_T / X_B"
+LangString SEC_XT      ${LANG_ENGLISH}   "Parasolid X_T / X_B files"
+LangString DESC_XT     ${LANG_RUSSIAN}   "Миниатюры и 3D-просмотр ещё и для .x_t, .x_b, .xmt_txt, .xmt_bin."
+LangString DESC_XT     ${LANG_UKRAINIAN} "Мініатюри та 3D-перегляд також для .x_t, .x_b, .xmt_txt, .xmt_bin."
+LangString DESC_XT     ${LANG_ENGLISH}   "Thumbnails and 3D preview for .x_t, .x_b, .xmt_txt, .xmt_bin as well."
 LangString NEED_X64    ${LANG_RUSSIAN}   "Для ${APPNAME} нужна 64-битная Windows."
 LangString NEED_X64    ${LANG_UKRAINIAN} "Для ${APPNAME} потрібна 64-бітна Windows."
 LangString NEED_X64    ${LANG_ENGLISH}   "${APPNAME} requires 64-bit Windows."
@@ -136,6 +144,21 @@ FunctionEnd
   ${EndIf}
 !macroend
 
+; Remove our handler from one extension (only if it is still ours).
+!macro UnregisterExt EXT IID CLSID
+  ReadRegStr $0 HKLM "Software\Classes\${EXT}\ShellEx\${IID}" ""
+  ${If} $0 == "${CLSID}"
+    DeleteRegKey HKLM "Software\Classes\${EXT}\ShellEx\${IID}"
+  ${EndIf}
+  DeleteRegKey /ifempty HKLM "Software\Classes\${EXT}\ShellEx"
+  ReadRegStr $0 HKLM "Software\Classes\SystemFileAssociations\${EXT}\ShellEx\${IID}" ""
+  ${If} $0 == "${CLSID}"
+    DeleteRegKey HKLM "Software\Classes\SystemFileAssociations\${EXT}\ShellEx\${IID}"
+  ${EndIf}
+  DeleteRegKey /ifempty HKLM "Software\Classes\SystemFileAssociations\${EXT}\ShellEx"
+  DeleteRegKey /ifempty HKLM "Software\Classes\SystemFileAssociations\${EXT}"
+!macroend
+
 ; Remove the per-user registration left by Install.cmd of Interactive Preview v1/v2.
 ; A per-user CLSID would override the machine-wide one, so it has to go.
 !macro CleanUserPreviewExt ROOT
@@ -158,6 +181,17 @@ Section "-Core" SecCore
   SetOutPath "$INSTDIR\licenses"
   File "${PAYLOAD}\licenses\*.*"
   SetOutPath "$INSTDIR"
+  ; Visual C++ runtime, app-local: stepthumb-render.exe and step-mesh.exe need it.
+  !insertmacro PutFile "msvcp140.dll"
+  !insertmacro PutFile "msvcp140_1.dll"
+  !insertmacro PutFile "msvcp140_2.dll"
+  !insertmacro PutFile "msvcp140_atomic_wait.dll"
+  !insertmacro PutFile "msvcp140_codecvt_ids.dll"
+  !insertmacro PutFile "vcruntime140.dll"
+  !insertmacro PutFile "vcruntime140_1.dll"
+  !insertmacro PutFile "vcruntime140_threads.dll"
+  !insertmacro PutFile "concrt140.dll"
+  !insertmacro PutFile "vccorlib140.dll"
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
   WriteRegStr HKLM "${UNINST_KEY}" "DisplayName" "${APPNAME}"
@@ -218,16 +252,6 @@ Section "$(SEC_PREV)" SecPrev
   !insertmacro PutFile "step-preview-2.dll"
   !insertmacro PutFile "step-mesh.exe"
   !insertmacro PutFile "preview-test.exe"
-  !insertmacro PutFile "msvcp140.dll"
-  !insertmacro PutFile "msvcp140_1.dll"
-  !insertmacro PutFile "msvcp140_2.dll"
-  !insertmacro PutFile "msvcp140_atomic_wait.dll"
-  !insertmacro PutFile "msvcp140_codecvt_ids.dll"
-  !insertmacro PutFile "vcruntime140.dll"
-  !insertmacro PutFile "vcruntime140_1.dll"
-  !insertmacro PutFile "vcruntime140_threads.dll"
-  !insertmacro PutFile "concrt140.dll"
-  !insertmacro PutFile "vccorlib140.dll"
 
   WriteRegStr HKLM "Software\Classes\CLSID\${PREV_CLSID}" "" "${PREV_NAME}"
   WriteRegStr HKLM "Software\Classes\CLSID\${PREV_CLSID}" "DisplayName" "${PREV_NAME}"
@@ -239,6 +263,43 @@ Section "$(SEC_PREV)" SecPrev
   !insertmacro RegisterExt ".step" "${PREV_IID}" "${PREV_CLSID}" "Preview"
   !insertmacro RegisterExt ".stp"  "${PREV_IID}" "${PREV_CLSID}" "Preview"
   WriteRegDWORD HKLM "${APP_KEY}" "Preview" 1
+SectionEnd
+
+!macro XtExts ACTION IID CLSID BAK
+  !insertmacro ${ACTION} ".x_t"     "${IID}" "${CLSID}" "${BAK}"
+  !insertmacro ${ACTION} ".x_b"     "${IID}" "${CLSID}" "${BAK}"
+  !insertmacro ${ACTION} ".xmt_txt" "${IID}" "${CLSID}" "${BAK}"
+  !insertmacro ${ACTION} ".xmt_bin" "${IID}" "${CLSID}" "${BAK}"
+!macroend
+!macro UnregisterExt4 EXT IID CLSID BAK
+  !insertmacro UnregisterExt "${EXT}" "${IID}" "${CLSID}"
+!macroend
+
+; Parasolid files use the same two handlers: the converters recognise the format
+; from the file contents.
+Section "$(SEC_XT)" SecXt
+  SetRegView 64
+  ${If} ${SectionIsSelected} ${SecThumb}
+    !insertmacro XtExts RegisterExt "${THUMB_IID}" "${THUMB_CLSID}" "Thumb"
+  ${Else}
+    !insertmacro XtExts UnregisterExt4 "${THUMB_IID}" "${THUMB_CLSID}" ""
+  ${EndIf}
+  ${If} ${SectionIsSelected} ${SecPrev}
+    !insertmacro XtExts RegisterExt "${PREV_IID}" "${PREV_CLSID}" "Preview"
+  ${Else}
+    !insertmacro XtExts UnregisterExt4 "${PREV_IID}" "${PREV_CLSID}" ""
+  ${EndIf}
+  WriteRegDWORD HKLM "${APP_KEY}" "Parasolid" 1
+SectionEnd
+
+; Re-running the installer without the X_T component takes its registration away.
+Section "-XtOff"
+  SetRegView 64
+  ${IfNot} ${SectionIsSelected} ${SecXt}
+    !insertmacro XtExts UnregisterExt4 "${THUMB_IID}" "${THUMB_CLSID}" ""
+    !insertmacro XtExts UnregisterExt4 "${PREV_IID}"  "${PREV_CLSID}"  ""
+    DeleteRegValue HKLM "${APP_KEY}" "Parasolid"
+  ${EndIf}
 SectionEnd
 
 Section "-Finish"
@@ -255,22 +316,10 @@ SectionEnd
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${SecThumb} "$(DESC_THUMB)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SecPrev}  "$(DESC_PREV)"
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecXt}    "$(DESC_XT)"
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 ; ---------------------------------------------------------------------------
-!macro UnregisterExt EXT IID CLSID
-  ReadRegStr $0 HKLM "Software\Classes\${EXT}\ShellEx\${IID}" ""
-  ${If} $0 == "${CLSID}"
-    DeleteRegKey HKLM "Software\Classes\${EXT}\ShellEx\${IID}"
-  ${EndIf}
-  DeleteRegKey /ifempty HKLM "Software\Classes\${EXT}\ShellEx"
-  ReadRegStr $0 HKLM "Software\Classes\SystemFileAssociations\${EXT}\ShellEx\${IID}" ""
-  ${If} $0 == "${CLSID}"
-    DeleteRegKey HKLM "Software\Classes\SystemFileAssociations\${EXT}\ShellEx\${IID}"
-  ${EndIf}
-  DeleteRegKey /ifempty HKLM "Software\Classes\SystemFileAssociations\${EXT}\ShellEx"
-  DeleteRegKey /ifempty HKLM "Software\Classes\SystemFileAssociations\${EXT}"
-!macroend
 
 ; ProgIDs we touched: restore the previous handler, or remove ours.
 !macro RestoreProgIds IID CLSID BAK UID
@@ -305,6 +354,8 @@ Section "Uninstall"
   !insertmacro UnregisterExt ".stp"  "${THUMB_IID}" "${THUMB_CLSID}"
   !insertmacro UnregisterExt ".step" "${PREV_IID}"  "${PREV_CLSID}"
   !insertmacro UnregisterExt ".stp"  "${PREV_IID}"  "${PREV_CLSID}"
+  !insertmacro XtExts UnregisterExt4 "${THUMB_IID}" "${THUMB_CLSID}" ""
+  !insertmacro XtExts UnregisterExt4 "${PREV_IID}"  "${PREV_CLSID}"  ""
   !insertmacro RestoreProgIds "${THUMB_IID}" "${THUMB_CLSID}" "Thumb"   t
   !insertmacro RestoreProgIds "${PREV_IID}"  "${PREV_CLSID}"  "Preview" p
 

@@ -30,7 +30,7 @@ static LRESULT CALLBACK proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
   if(++ticks>600){finish(hwnd,"FAIL: model did not load within 60 seconds",1);return 0;}
   HWND child=GetWindow(hwnd,GW_CHILD);if(!child)return 0;
   if(cancelTest){preview->Unload();finish(hwnd,"PASS: unload during conversion returned successfully.\n",0);return 0;}
-  if(expectError){wchar_t status[128];GetWindowTextW(child,status,128);if(std::wstring(status)==L"STEP preview error"){finish(hwnd,"PASS: malformed STEP rejected without crashing host.\n",0);}return 0;}
+  if(expectError){wchar_t status[128];GetWindowTextW(child,status,128);if(std::wstring(status)==L"Preview error"){finish(hwnd,"PASS: malformed file rejected without crashing host.\n",0);}return 0;}
   // A remote preview window presents through another process and the compositor.
   // Let its final frame settle after a burst of synthetic mouse/key events.
   static int previousStage=-1,settleTicks=0;
@@ -63,7 +63,7 @@ static LRESULT CALLBACK proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
   }else{
    save(child,output+L"\\full-turn.bmp",pixels);std::ifstream f(output+L"\\initial.bmp",std::ios::binary);f.seekg(sizeof(BITMAPFILEHEADER)+sizeof(BITMAPINFOHEADER));std::vector<unsigned char> initial((std::istreambuf_iterator<char>(f)),{});size_t changed=0;for(size_t i=0;i<pixels.size();++i)if(pixels[i]!=initial[i])++changed;
    if(changed>1000){finish(hwnd,"FAIL: full turn does not return to original view",6);return 0;}
-   finish(hwnd,"PASS: STEP loading, rotation, wheel zoom, reset, unrestricted tilt and full 360-degree turn.\n",0);
+   finish(hwnd,"PASS: model loading, rotation, wheel zoom, reset, unrestricted tilt and full 360-degree turn.\n",0);
   }return 0;
  }
  return DefWindowProcW(hwnd,msg,wp,lp);

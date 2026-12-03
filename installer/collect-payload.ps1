@@ -1,14 +1,15 @@
 ﻿# Collects everything the installer ships into installer\payload\.
 #
 #   -ThumbDir    folder with stepthumb.dll and stepthumb-render.exe
-#                (MinGW build from build.sh, default: build-win)
 #   -PreviewDir  folder with step-preview-2.dll, step-mesh.exe and preview-test.exe
-#                (MSVC build from scripts\windows\build-all.cmd, default: build-msvc)
 #
-# The Microsoft Visual C++ x64 runtime that step-mesh.exe needs is copied from the
+# Both default to build-msvc (scripts\windows\build-all.cmd builds all of them).
+# build.sh can still build the two thumbnail files with MinGW; pass -ThumbDir build-win.
+#
+# The Microsoft Visual C++ x64 runtime that the two converters need is copied from the
 # Visual Studio Build Tools redistributable folder (found with vswhere).
 param(
-    [string]$ThumbDir   = (Join-Path $PSScriptRoot '..\build-win'),
+    [string]$ThumbDir   = (Join-Path $PSScriptRoot '..\build-msvc'),
     [string]$PreviewDir = (Join-Path $PSScriptRoot '..\build-msvc')
 )
 $ErrorActionPreference = 'Stop'
@@ -32,7 +33,7 @@ Copy-Required $ThumbDir   @('stepthumb.dll', 'stepthumb-render.exe')
 # 2. Interactive 3D preview
 Copy-Required $PreviewDir @('step-preview-2.dll', 'step-mesh.exe', 'preview-test.exe')
 
-# 3. Visual C++ runtime for step-mesh.exe (app-local, next to the EXE)
+# 3. Visual C++ runtime for the converters (app-local, next to the EXEs)
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 $vs = & $vswhere -latest -products * -property installationPath
 $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory |

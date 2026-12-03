@@ -48,7 +48,8 @@ mkdir -p build-win
 echo "== stepthumb-render.exe =="
 x86_64-w64-mingw32-windres src/renderer/stepthumb-render.rc -O coff -o build-win/render-res.o
 $CXX -O2 -std=gnu++17 -w -D_USE_MATH_DEFINES -DOCCT_STATIC_BUILD -I"$OCCT_INC" \
-  src/renderer/step_render.cpp build-win/render-res.o -o build-win/stepthumb-render.exe \
+  src/renderer/step_render.cpp src/xt/xt_reader.cpp src/xt/xt_build.cpp \
+  build-win/render-res.o -o build-win/stepthumb-render.exe \
   -static -static-libgcc -static-libstdc++ -mconsole \
   -L"$OCCT_LIB" -Wl,--start-group \
   -lTKSTEP -lTKSTEPAttr -lTKSTEP209 -lTKSTEPBase -lTKXSBase -lTKMesh -lTKShHealing \
