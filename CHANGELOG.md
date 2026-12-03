@@ -8,6 +8,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 - The 3D preview draws the model edges (sharp edges and face boundaries, as on the thumbnails).
   `E` shows or hides them. `step-mesh.exe` sends them after the triangles (bit 1 of the header flags).
+- Opt-in diagnostic log of the preview DLL: create `%USERPROFILE%\AppData\LocalLow\A3D STEP Preview`
+  and `preview.log` there records the Explorer calls, the converter run and any error.
+
+### Fixed
+- After the installer restarted the preview host, File Explorer windows that were already open showed
+  an empty preview pane: they keep passing the stopped host's window, and the preview cannot create
+  its own window in it (error 1400). The installer and the uninstaller now say to reopen those windows.
 
 ## [2.1.0] — 2026-12-03
 

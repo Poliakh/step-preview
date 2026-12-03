@@ -104,6 +104,12 @@ LangString OLD_PREV    ${LANG_ENGLISH}   "Removing the experimental per-user 3D 
 LangString STOP_HOST   ${LANG_RUSSIAN}   "Перезапускаю область просмотра Windows (prevhost.exe)..."
 LangString STOP_HOST   ${LANG_UKRAINIAN} "Перезапускаю область перегляду Windows (prevhost.exe)..."
 LangString STOP_HOST   ${LANG_ENGLISH}   "Restarting the Windows preview host (prevhost.exe)..."
+LangString REOPEN      ${LANG_RUSSIAN}   "Область просмотра Windows перезапущена.$\r$\n$\r$\nВ окнах Проводника, которые уже открыты, она останется пустой: закройте их и откройте заново."
+LangString REOPEN      ${LANG_UKRAINIAN} "Область перегляду Windows перезапущено.$\r$\n$\r$\nУ вікнах Провідника, які вже відкриті, вона залишиться порожньою: закрийте їх і відкрийте знову."
+LangString REOPEN      ${LANG_ENGLISH}   "The Windows preview host was restarted.$\r$\n$\r$\nIn File Explorer windows that are already open the preview pane stays empty: close them and open them again."
+
+; Set to 1 when StopPreviewHosts stopped at least one host.
+Var HostsStopped
 
 ; ---------------------------------------------------------------------------
 Function .onInit
@@ -151,10 +157,26 @@ FunctionEnd
 ; old copy would go on serving previews, with its old converter, after an update.
 ; Stop the hosts that have one of our preview DLLs loaded; Windows starts a new host
 ; on the next preview. 64-bit PowerShell (Sysnative) is needed to see 64-bit modules.
+; File Explorer windows that are already open keep a handle to the stopped host's
+; window and show an empty preview pane until they are reopened (seen on Windows 11),
+; so the user is told to reopen them when a host was stopped.
 !macro StopPreviewHosts
   DetailPrint "$(STOP_HOST)"
-  nsExec::Exec `"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "Get-Process prevhost -ErrorAction SilentlyContinue | Where-Object { $$_.Modules.FileName -match 'step-preview' } | Stop-Process -Force"`
+  nsExec::ExecToStack `"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$p = @(Get-Process prevhost -ErrorAction SilentlyContinue | Where-Object { $$_.Modules.FileName -match 'step-preview' }); $$p | Stop-Process -Force; $$p.Count"`
   Pop $0
+  Pop $1
+  IntOp $1 $1 + 0
+  ${If} $0 == 0
+  ${AndIf} $1 > 0
+    StrCpy $HostsStopped 1
+  ${EndIf}
+!macroend
+
+!macro TellReopen
+  ${If} $HostsStopped == 1
+  ${AndIfNot} ${Silent}
+    MessageBox MB_ICONINFORMATION "$(REOPEN)"
+  ${EndIf}
 !macroend
 
 ; Remove our handler from one extension (only if it is still ours).
@@ -325,6 +347,7 @@ Section "-Finish"
   IntFmt $0 "0x%08X" $0
   WriteRegDWORD HKLM "${UNINST_KEY}" "EstimatedSize" "$0"
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+  !insertmacro TellReopen
 SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
@@ -407,4 +430,5 @@ Section "Uninstall"
   Delete "$INSTDIR\uninstall.exe"
   RMDir /REBOOTOK "$INSTDIR"
   RMDir "$PROGRAMFILES64\A3D"
+  !insertmacro TellReopen
 SectionEnd

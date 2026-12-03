@@ -11,6 +11,9 @@
 #include <windowsx.h>
 #include <shobjidl.h>
 #include <shlwapi.h>
+#include <shlobj.h>
+#include <cstdarg>
+#include <cstdio>
 #include <GL/gl.h>
 #include <algorithm>
 #include <atomic>
@@ -26,6 +29,30 @@
 static const CLSID CLSID_Preview = {0x3b967527,0x0491,0x4ced,{0x93,0xa2,0xe7,0x9b,0x30,0x18,0xc6,0x12}};
 static HINSTANCE module;
 static std::atomic<long> objects{0};
+// ---- Diagnostic log, off unless the folder %USERPROFILE%\AppData\LocalLow\A3D STEP Preview
+// exists (prevhost.exe runs at low integrity and can write only there). Each line:
+// time, process and thread id, event. Kept under 1 MiB by starting over.
+static std::wstring tracePath(){
+  static std::wstring path=[]{
+    PWSTR base=nullptr;std::wstring p;
+    if(SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppDataLow,0,nullptr,&base))){p=std::wstring(base)+L"\\A3D STEP Preview";}
+    CoTaskMemFree(base);
+    DWORD a=p.empty()?INVALID_FILE_ATTRIBUTES:GetFileAttributesW(p.c_str());
+    return (a!=INVALID_FILE_ATTRIBUTES && (a&FILE_ATTRIBUTE_DIRECTORY))?p+L"\\preview.log":std::wstring();
+  }();
+  return path;
+}
+static void trace(const char* format,...){
+  const std::wstring& path=tracePath();if(path.empty())return;
+  static std::mutex lock;std::lock_guard<std::mutex> guard(lock);
+  char text[1024];va_list args;va_start(args,format);vsnprintf(text,sizeof(text),format,args);va_end(args);
+  SYSTEMTIME t;GetLocalTime(&t);char line[1200];
+  int n=snprintf(line,sizeof(line),"%02d:%02d:%02d.%03d %5lu %5lu %s\r\n",t.wHour,t.wMinute,t.wSecond,t.wMilliseconds,GetCurrentProcessId(),GetCurrentThreadId(),text);
+  WIN32_FILE_ATTRIBUTE_DATA info{};bool big=GetFileAttributesExW(path.c_str(),GetFileExInfoStandard,&info) && (info.nFileSizeHigh || info.nFileSizeLow>1024*1024);
+  HANDLE f=CreateFileW(path.c_str(),big?GENERIC_WRITE:FILE_APPEND_DATA,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,big?CREATE_ALWAYS:OPEN_ALWAYS,0,nullptr);
+  if(f==INVALID_HANDLE_VALUE)return;DWORD w;WriteFile(f,line,(DWORD)std::max(0,std::min(n,(int)sizeof(line)-1)),&w,nullptr);CloseHandle(f);
+}
+static std::string narrow(const std::wstring& w){std::string s;for(wchar_t c:w)s+=(c<128?(char)c:'?');return s;}
 struct Handle {
   HANDLE h = nullptr;
   Handle() = default; explicit Handle(HANDLE value):h(value){}
@@ -92,8 +119,9 @@ class Preview final:public IPreviewHandler,public IInitializeWithStream,public I
         else return DefWindowProcW(hwnd,msg,wp,lp);
         InvalidateRect(hwnd,nullptr,FALSE);return 0;
       case WM_TIMER:
-        if(p->done){if(p->worker.joinable())p->worker.join();p->model=std::move(p->pending);KillTimer(hwnd,1);SetWindowTextW(hwnd,p->model.indices.empty()?L"Preview error":L"Model ready");InvalidateRect(hwnd,nullptr,FALSE);}
-        else if(!p->timedOut && GetTickCount64()-p->started>60000){p->timedOut=true;p->kill();}
+        if(p->done){if(p->worker.joinable())p->worker.join();p->model=std::move(p->pending);KillTimer(hwnd,1);SetWindowTextW(hwnd,p->model.indices.empty()?L"Preview error":L"Model ready");InvalidateRect(hwnd,nullptr,FALSE);
+          trace("loaded: %zu vertices, %zu indices, %zu edge points, error '%s'",p->model.vertices.size(),p->model.indices.size(),p->model.edges.size(),narrow(p->error).c_str());}
+        else if(!p->timedOut && GetTickCount64()-p->started>60000){p->timedOut=true;trace("timed out");p->kill();}
         return 0;
     }
     return DefWindowProcW(hwnd,msg,wp,lp);
@@ -101,7 +129,9 @@ class Preview final:public IPreviewHandler,public IInitializeWithStream,public I
   void reset(){orientation=Rotation::axis(-60,1,0,0)*Rotation::axis(45,0,0,1);zoom=1;InvalidateRect(window,nullptr,FALSE);}
   void kill(){cancel=true;std::lock_guard<std::mutex> lock(mutex);if(child)TerminateProcess(child,9);}
   void load(std::vector<char> bytes){
+    trace("worker: converting %zu bytes",bytes.size());
     try{loadInner(bytes);}catch(...){error=L"Unable to load this model.";}
+    trace("worker: done, error '%s'",narrow(error).c_str());
     done=true;
   }
   void loadInner(const std::vector<char>& bytes){
@@ -133,7 +163,8 @@ class Preview final:public IPreviewHandler,public IInitializeWithStream,public I
     }
     DeleteProcThreadAttributeList(si.lpAttributeList);
     inputR.close();outputW.close();nul.close();
-    if(!ok){error=L"Cannot start step-mesh.exe.";return;}
+    if(!ok){trace("CreateProcess '%s' failed: %lu",narrow(exe).c_str(),GetLastError());error=L"Cannot start step-mesh.exe.";return;}
+    trace("step-mesh started, pid %lu",pi.dwProcessId);
     Handle process(pi.hProcess),thread(pi.hThread);
     // Clear the shared process pointer before closing the owned handle, on all exits.
     struct Clear {Preview* self;~Clear(){std::lock_guard<std::mutex> lock(self->mutex);self->child=nullptr;}} clear{this};
@@ -143,7 +174,8 @@ class Preview final:public IPreviewHandler,public IInitializeWithStream,public I
     while(offset<bytes.size() && !cancel){DWORD n=0;if(!WriteFile(inputW.h,bytes.data()+offset,(DWORD)std::min<size_t>(65536,bytes.size()-offset),&n,nullptr)||!n)break;offset+=n;}
     inputW.close();
     uint32_t head[4]{};
-    if(cancel || offset!=bytes.size() || !readExact(outputR.h,head,sizeof(head)) || head[0]!=0x31504D53 || !head[1] || head[1]>2000000 || !head[2] || head[2]>12000000 || head[2]%3 || head[3]>3){error=L"Invalid, unsupported or overly complex model file.";return;}
+    {bool got=!cancel && offset==bytes.size() && readExact(outputR.h,head,sizeof(head));trace("sent %zu of %zu bytes; header %s %08x %u %u %u",offset,bytes.size(),got?"read":"missing",head[0],head[1],head[2],head[3]);}
+    if(cancel || offset!=bytes.size() || head[0]!=0x31504D53 || !head[1] || head[1]>2000000 || !head[2] || head[2]>12000000 || head[2]%3 || head[3]>3){error=L"Invalid, unsupported or overly complex model file.";return;}
     Model result;result.vertices.resize(head[1]);result.indices.resize(head[2]);
     if(!readExact(outputR.h,result.vertices.data(),result.vertices.size()*sizeof(Vertex))||!readExact(outputR.h,result.indices.data(),result.indices.size()*4)){error=L"Model conversion did not finish.";return;}
     // Optional block of B-rep edges: point count, then point pairs (one per line segment).
@@ -154,7 +186,7 @@ class Preview final:public IPreviewHandler,public IInitializeWithStream,public I
       if(count && !readExact(outputR.h,result.edges.data(),count*sizeof(Point))){error=L"Model conversion did not finish.";return;}
     }
     if(WaitForSingleObject(process.h,5000)!=WAIT_OBJECT_0){error=L"Renderer did not exit.";return;}
-    DWORD code=1;GetExitCodeProcess(process.h,&code);if(code || cancel){error=L"Model conversion stopped.";return;}
+    DWORD code=1;GetExitCodeProcess(process.h,&code);trace("step-mesh exit code %lu",code);if(code || cancel){error=L"Model conversion stopped.";return;}
     float lo[3]={FLT_MAX,FLT_MAX,FLT_MAX},hi[3]={-FLT_MAX,-FLT_MAX,-FLT_MAX};
     for(auto& v:result.vertices){
       float* f=&v.x;for(int j=0;j<6;++j)if(!std::isfinite(f[j])){error=L"Invalid model geometry.";return;}
@@ -212,28 +244,31 @@ public:
     else if(id==__uuidof(IInitializeWithStream))*out=static_cast<IInitializeWithStream*>(this);
     else if(id==IID_IObjectWithSite)*out=static_cast<IObjectWithSite*>(this);
     else if(id==IID_IOleWindow)*out=static_cast<IOleWindow*>(this);
-    else return E_NOINTERFACE;AddRef();return S_OK;
+    else{wchar_t g[64]={};StringFromGUID2(id,g,64);trace("QueryInterface %s: not supported",narrow(g).c_str());return E_NOINTERFACE;}AddRef();return S_OK;
   }
   ULONG STDMETHODCALLTYPE AddRef() override{return ++refs;}ULONG STDMETHODCALLTYPE Release() override{ULONG n=--refs;if(!n)delete this;return n;}
-  HRESULT STDMETHODCALLTYPE Initialize(IStream* s,DWORD) override{if(!s)return E_INVALIDARG;if(stream)return HRESULT_FROM_WIN32(ERROR_ALREADY_INITIALIZED);stream=s;s->AddRef();return S_OK;}
-  HRESULT STDMETHODCALLTYPE SetWindow(HWND hwnd,const RECT* bounds) override{if(!hwnd||!bounds)return E_INVALIDARG;parent=hwnd;rect=*bounds;if(window){SetParent(window,parent);return SetRect(bounds);}return S_OK;}
-  HRESULT STDMETHODCALLTYPE SetRect(const RECT* bounds) override{if(!bounds)return E_POINTER;rect=*bounds;if(window)MoveWindow(window,rect.left,rect.top,std::max(0L,rect.right-rect.left),std::max(0L,rect.bottom-rect.top),TRUE);return S_OK;}
+  HRESULT STDMETHODCALLTYPE Initialize(IStream* s,DWORD mode) override{trace("Initialize(stream %p, mode %lu) on %p",(void*)s,mode,(void*)this);if(!s)return E_INVALIDARG;if(stream)return HRESULT_FROM_WIN32(ERROR_ALREADY_INITIALIZED);stream=s;s->AddRef();return S_OK;}
+  HRESULT STDMETHODCALLTYPE SetWindow(HWND hwnd,const RECT* bounds) override{trace("SetWindow(%p, %ld,%ld %ldx%ld)",(void*)hwnd,bounds?bounds->left:0,bounds?bounds->top:0,bounds?bounds->right-bounds->left:0,bounds?bounds->bottom-bounds->top:0);if(!hwnd||!bounds)return E_INVALIDARG;parent=hwnd;rect=*bounds;if(window){SetParent(window,parent);return SetRect(bounds);}return S_OK;}
+  HRESULT STDMETHODCALLTYPE SetRect(const RECT* bounds) override{if(bounds)trace("SetRect(%ld,%ld %ldx%ld)",bounds->left,bounds->top,bounds->right-bounds->left,bounds->bottom-bounds->top);if(!bounds)return E_POINTER;rect=*bounds;if(window)MoveWindow(window,rect.left,rect.top,std::max(0L,rect.right-rect.left),std::max(0L,rect.bottom-rect.top),TRUE);return S_OK;}
   HRESULT STDMETHODCALLTYPE DoPreview() override{
+    trace("DoPreview: stream %p parent %p window %p",(void*)stream,(void*)parent,(void*)window);
     if(!stream || !parent || window)return E_UNEXPECTED;
     try{
-      STATSTG stat{};if(FAILED(stream->Stat(&stat,STATFLAG_NONAME))||stat.cbSize.QuadPart>128ull*1024*1024)return HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE);
+      STATSTG stat{};if(FAILED(stream->Stat(&stat,STATFLAG_NONAME))||stat.cbSize.QuadPart>128ull*1024*1024){trace("Stat failed or file too large");return HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE);}
       LARGE_INTEGER zero{};stream->Seek(zero,STREAM_SEEK_SET,nullptr);std::vector<char> bytes;char buffer[65536];ULONG count;
-      for(;;){HRESULT hr=stream->Read(buffer,sizeof(buffer),&count);if(FAILED(hr))return hr;if(!count)break;if(bytes.size()+count>128ull*1024*1024)return HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE);bytes.insert(bytes.end(),buffer,buffer+count);}
+      for(;;){HRESULT hr=stream->Read(buffer,sizeof(buffer),&count);if(FAILED(hr)){trace("stream Read failed: %08lx",(unsigned long)hr);return hr;}if(!count)break;if(bytes.size()+count>128ull*1024*1024)return HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE);bytes.insert(bytes.end(),buffer,buffer+count);}
       WNDCLASSW wc{};wc.style=CS_OWNDC|CS_DBLCLKS;wc.lpfnWndProc=windowProc;wc.hInstance=module;wc.lpszClassName=L"A3DInteractivePreviewV1";wc.hCursor=LoadCursor(nullptr,IDC_ARROW);RegisterClassW(&wc);
       window=CreateWindowW(wc.lpszClassName,L"3D model preview",WS_CHILD|WS_VISIBLE|WS_TABSTOP,rect.left,rect.top,rect.right-rect.left,rect.bottom-rect.top,parent,nullptr,module,this);
-      if(!window)return E_FAIL;dc=GetDC(window);PIXELFORMATDESCRIPTOR pfd{};pfd.nSize=sizeof(pfd);pfd.nVersion=1;pfd.dwFlags=PFD_DRAW_TO_WINDOW|PFD_SUPPORT_OPENGL|PFD_DOUBLEBUFFER;pfd.iPixelType=PFD_TYPE_RGBA;pfd.cColorBits=24;pfd.cDepthBits=24;
+      if(!window){trace("CreateWindow failed: %lu",GetLastError());return E_FAIL;}dc=GetDC(window);PIXELFORMATDESCRIPTOR pfd{};pfd.nSize=sizeof(pfd);pfd.nVersion=1;pfd.dwFlags=PFD_DRAW_TO_WINDOW|PFD_SUPPORT_OPENGL|PFD_DOUBLEBUFFER;pfd.iPixelType=PFD_TYPE_RGBA;pfd.cColorBits=24;pfd.cDepthBits=24;
       int format=ChoosePixelFormat(dc,&pfd);if(format && SetPixelFormat(dc,format,&pfd))gl=wglCreateContext(dc);
+      trace("window %p, pixel format %d, OpenGL context %p",(void*)window,format,(void*)gl);
       if(!gl){InvalidateRect(window,nullptr,FALSE);return S_OK;}
       cancel=false;done=false;timedOut=false;error.clear();started=GetTickCount64();SetTimer(window,1,100,nullptr);
       worker=std::thread([this,bytes=std::move(bytes)]()mutable{load(std::move(bytes));});return S_OK;
-    }catch(...){return E_OUTOFMEMORY;}
+    }catch(...){trace("DoPreview: exception");return E_OUTOFMEMORY;}
   }
   HRESULT STDMETHODCALLTYPE Unload() override{
+    if(stream||window)trace("Unload on %p",(void*)this);
     kill();if(worker.joinable())worker.join();pending={};model={};
     if(window){KillTimer(window,1);if(gl){wglMakeCurrent(nullptr,nullptr);wglDeleteContext(gl);gl=nullptr;}if(dc){ReleaseDC(window,dc);dc=nullptr;}DestroyWindow(window);window=nullptr;}
     if(stream){stream->Release();stream=nullptr;}return S_OK;
@@ -261,6 +296,6 @@ public:
 };
 // ---- COM DLL exports: Windows (prevhost.exe) asks for the class factory by CLSID.
 extern "C" BOOL WINAPI DllMain(HINSTANCE instance,DWORD reason,LPVOID){if(reason==DLL_PROCESS_ATTACH){module=instance;DisableThreadLibraryCalls(instance);}return TRUE;}
-extern "C" HRESULT __stdcall DllGetClassObject(REFCLSID cls,REFIID id,void** out){if(cls!=CLSID_Preview)return CLASS_E_CLASSNOTAVAILABLE;auto f=new(std::nothrow) Factory;if(!f)return E_OUTOFMEMORY;auto hr=f->QueryInterface(id,out);f->Release();return hr;}
+extern "C" HRESULT __stdcall DllGetClassObject(REFCLSID cls,REFIID id,void** out){trace("DllGetClassObject (built " __DATE__ " " __TIME__ ")");if(cls!=CLSID_Preview)return CLASS_E_CLASSNOTAVAILABLE;auto f=new(std::nothrow) Factory;if(!f)return E_OUTOFMEMORY;auto hr=f->QueryInterface(id,out);f->Release();return hr;}
 extern "C" HRESULT __stdcall DllCanUnloadNow(){if(objects!=0)return S_FALSE;UnregisterClassW(L"A3DInteractivePreviewV1",module);return S_OK;}
 
