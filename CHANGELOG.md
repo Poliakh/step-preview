@@ -3,6 +3,12 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- The 3D preview draws the model edges (sharp edges and face boundaries, as on the thumbnails).
+  `E` shows or hides them. `step-mesh.exe` sends them after the triangles (bit 1 of the header flags).
+
 ## [2.1.0] — 2026-12-03
 
 Parasolid X_T / X_B files get the same thumbnails and 3D preview as STEP.

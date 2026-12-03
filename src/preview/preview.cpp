@@ -34,7 +34,8 @@ struct Handle {
   void close(){if(h && h!=INVALID_HANDLE_VALUE) CloseHandle(h); h=nullptr;}
 };
 struct Vertex {float x,y,z,nx,ny,nz;};
-struct Model {std::vector<Vertex> vertices; std::vector<uint32_t> indices;};
+struct Point {float x,y,z;};
+struct Model {std::vector<Vertex> vertices; std::vector<uint32_t> indices; std::vector<Point> edges; /* line segments: point pairs */};
 struct Rotation {
   double w=1,x=0,y=0,z=0;
   static Rotation axis(double degrees,double ax,double ay,double az){double h=degrees*3.14159265358979323846/360;double s=std::sin(h);return {std::cos(h),ax*s,ay*s,az*s};}
@@ -60,14 +61,14 @@ static bool readExact(HANDLE pipe,void* dst,size_t size){
 // and DoPreview. The file data goes to step-mesh.exe on a worker thread; the mesh
 // comes back over a pipe and is drawn with OpenGL in a child window. Mouse drag
 // turns the model (quaternion orbit, no tilt limit), the wheel zooms, double-click
-// or Home resets the view, arrow keys rotate in steps.
+// or Home resets the view, arrow keys rotate in steps, E shows or hides the edges.
 class Preview final:public IPreviewHandler,public IInitializeWithStream,public IObjectWithSite,public IOleWindow {
   std::atomic<ULONG> refs{1}; IStream* stream=nullptr; IUnknown* site=nullptr;
   HWND parent=nullptr, window=nullptr; RECT rect{}; HDC dc=nullptr; HGLRC gl=nullptr;
   std::thread worker; std::mutex mutex; HANDLE child=nullptr;
   std::atomic<bool> cancel{false},done{false}; Model pending, model; std::wstring error;
   ULONGLONG started=0; bool timedOut=false, dragging=false; POINT last{};
-  Rotation orientation=Rotation::axis(-60,1,0,0)*Rotation::axis(45,0,0,1); double zoom=1;
+  Rotation orientation=Rotation::axis(-60,1,0,0)*Rotation::axis(45,0,0,1); double zoom=1; bool showEdges=true;
   void rotate(double horizontal,double vertical){orientation=Rotation::axis(horizontal,0,1,0)*Rotation::axis(vertical,1,0,0)*orientation;orientation.normalize();}
   static LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
     Preview* p=(Preview*)GetWindowLongPtrW(hwnd,GWLP_USERDATA);
@@ -87,6 +88,7 @@ class Preview final:public IPreviewHandler,public IInitializeWithStream,public I
         if(wp==VK_HOME || wp=='R')p->reset();
         else if(wp==VK_LEFT)p->rotate(-10,0);else if(wp==VK_RIGHT)p->rotate(10,0);
         else if(wp==VK_UP)p->rotate(0,-10);else if(wp==VK_DOWN)p->rotate(0,10);
+        else if(wp=='E')p->showEdges=!p->showEdges;
         else return DefWindowProcW(hwnd,msg,wp,lp);
         InvalidateRect(hwnd,nullptr,FALSE);return 0;
       case WM_TIMER:
@@ -141,21 +143,33 @@ class Preview final:public IPreviewHandler,public IInitializeWithStream,public I
     while(offset<bytes.size() && !cancel){DWORD n=0;if(!WriteFile(inputW.h,bytes.data()+offset,(DWORD)std::min<size_t>(65536,bytes.size()-offset),&n,nullptr)||!n)break;offset+=n;}
     inputW.close();
     uint32_t head[4]{};
-    if(cancel || offset!=bytes.size() || !readExact(outputR.h,head,sizeof(head)) || head[0]!=0x31504D53 || !head[1] || head[1]>2000000 || !head[2] || head[2]>12000000 || head[2]%3 || head[3]>1){error=L"Invalid, unsupported or overly complex model file.";return;}
+    if(cancel || offset!=bytes.size() || !readExact(outputR.h,head,sizeof(head)) || head[0]!=0x31504D53 || !head[1] || head[1]>2000000 || !head[2] || head[2]>12000000 || head[2]%3 || head[3]>3){error=L"Invalid, unsupported or overly complex model file.";return;}
     Model result;result.vertices.resize(head[1]);result.indices.resize(head[2]);
     if(!readExact(outputR.h,result.vertices.data(),result.vertices.size()*sizeof(Vertex))||!readExact(outputR.h,result.indices.data(),result.indices.size()*4)){error=L"Model conversion did not finish.";return;}
+    // Optional block of B-rep edges: point count, then point pairs (one per line segment).
+    if(head[3]&2){
+      uint32_t count=0;
+      if(!readExact(outputR.h,&count,4) || count>4000000 || count%2){error=L"Model conversion did not finish.";return;}
+      result.edges.resize(count);
+      if(count && !readExact(outputR.h,result.edges.data(),count*sizeof(Point))){error=L"Model conversion did not finish.";return;}
+    }
     if(WaitForSingleObject(process.h,5000)!=WAIT_OBJECT_0){error=L"Renderer did not exit.";return;}
     DWORD code=1;GetExitCodeProcess(process.h,&code);if(code || cancel){error=L"Model conversion stopped.";return;}
     float lo[3]={FLT_MAX,FLT_MAX,FLT_MAX},hi[3]={-FLT_MAX,-FLT_MAX,-FLT_MAX};
     for(auto& v:result.vertices){
       float* f=&v.x;for(int j=0;j<6;++j)if(!std::isfinite(f[j])){error=L"Invalid model geometry.";return;}
-      if(head[3]){std::swap(v.y,v.z);v.z=-v.z;std::swap(v.ny,v.nz);v.nz=-v.nz;}
+      if(head[3]&1){std::swap(v.y,v.z);v.z=-v.z;std::swap(v.ny,v.nz);v.nz=-v.nz;}
       for(int j=0;j<3;++j){lo[j]=std::min(lo[j],f[j]);hi[j]=std::max(hi[j],f[j]);}
     }
     for(auto index:result.indices)if(index>=result.vertices.size()){error=L"Invalid mesh indices.";return;}
     double radius=0;for(int j=0;j<3;++j){double d=(double)hi[j]-lo[j];radius+=d*d;}radius=std::sqrt(radius)*0.5;
     if(!(radius>0) || !std::isfinite(radius)){error=L"Empty geometry.";return;}
     for(auto& v:result.vertices){float* f=&v.x;for(int j=0;j<3;++j)f[j]=(float)(((double)f[j]-((double)hi[j]+lo[j])*0.5)/radius);}
+    for(auto& e:result.edges)if(!std::isfinite(e.x)||!std::isfinite(e.y)||!std::isfinite(e.z)){result.edges.clear();break;}
+    for(auto& e:result.edges){
+      if(head[3]&1){std::swap(e.y,e.z);e.z=-e.z;}
+      float* f=&e.x;for(int j=0;j<3;++j)f[j]=(float)(((double)f[j]-((double)hi[j]+lo[j])*0.5)/radius);
+    }
     pending=std::move(result);
   }
   void paint(){
@@ -171,13 +185,23 @@ class Preview final:public IPreviewHandler,public IInitializeWithStream,public I
       GLfloat ambient[]={0.35f,0.35f,0.35f,1};glLightModelfv(GL_LIGHT_MODEL_AMBIENT,ambient);glLightModeli(GL_LIGHT_MODEL_TWO_SIDE,GL_TRUE);
       glColor3f(0.45f,0.66f,0.88f);glEnableClientState(GL_VERTEX_ARRAY);glEnableClientState(GL_NORMAL_ARRAY);
       glVertexPointer(3,GL_FLOAT,sizeof(Vertex),&model.vertices[0].x);glNormalPointer(GL_FLOAT,sizeof(Vertex),&model.vertices[0].nx);
+      // Push the faces back a little so the edge lines drawn on them win the depth test.
+      glEnable(GL_POLYGON_OFFSET_FILL);glPolygonOffset(1.0f,1.0f);
       glDrawElements(GL_TRIANGLES,(GLsizei)model.indices.size(),GL_UNSIGNED_INT,model.indices.data());
-      glDisableClientState(GL_VERTEX_ARRAY);glDisableClientState(GL_NORMAL_ARRAY);SwapBuffers(dc);wglMakeCurrent(nullptr,nullptr);
+      glDisable(GL_POLYGON_OFFSET_FILL);glDisableClientState(GL_NORMAL_ARRAY);
+      if(showEdges && !model.edges.empty()){
+        glDisable(GL_LIGHTING);glColor3f(0.16f,0.18f,0.22f);glLineWidth(1.0f);
+        glEnable(GL_LINE_SMOOTH);glHint(GL_LINE_SMOOTH_HINT,GL_NICEST);glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+        glVertexPointer(3,GL_FLOAT,sizeof(Point),&model.edges[0].x);
+        glDrawArrays(GL_LINES,0,(GLsizei)model.edges.size());
+        glDisable(GL_BLEND);glDisable(GL_LINE_SMOOTH);
+      }
+      glDisableClientState(GL_VERTEX_ARRAY);SwapBuffers(dc);wglMakeCurrent(nullptr,nullptr);
     }else{FillRect(ps.hdc,&r,(HBRUSH)(COLOR_WINDOW+1));SetBkMode(ps.hdc,TRANSPARENT);SetTextColor(ps.hdc,RGB(55,65,80));
       const wchar_t* text=!gl?L"OpenGL initialization failed.":timedOut?L"Model loading timed out (60 seconds).":done?error.c_str():L"Loading model...";
       DrawTextW(ps.hdc,text,-1,&r,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
     }
-    if(!model.indices.empty()){RECT hint{8,8,width-8,32};SetBkMode(ps.hdc,TRANSPARENT);SetTextColor(ps.hdc,RGB(45,55,70));DrawTextW(ps.hdc,L"Drag: rotate  |  Wheel: zoom  |  Double-click: reset",-1,&hint,DT_LEFT|DT_SINGLELINE|DT_END_ELLIPSIS);}
+    if(!model.indices.empty()){RECT hint{8,8,width-8,32};SetBkMode(ps.hdc,TRANSPARENT);SetTextColor(ps.hdc,RGB(45,55,70));DrawTextW(ps.hdc,L"Drag: rotate  |  Wheel: zoom  |  Double-click: reset  |  E: edges",-1,&hint,DT_LEFT|DT_SINGLELINE|DT_END_ELLIPSIS);}
     EndPaint(window,&ps);
   }
 public:
@@ -217,7 +241,7 @@ public:
   HRESULT STDMETHODCALLTYPE SetFocus() override{if(window)::SetFocus(window);return S_OK;}
   HRESULT STDMETHODCALLTYPE QueryFocus(HWND* hwnd) override{if(!hwnd)return E_POINTER;*hwnd=GetFocus();return S_OK;}
   HRESULT STDMETHODCALLTYPE TranslateAccelerator(MSG* msg) override{
-    if(!msg)return E_POINTER;if(msg->message==WM_KEYDOWN && (msg->wParam==VK_HOME||msg->wParam=='R'||(msg->wParam>=VK_LEFT&&msg->wParam<=VK_DOWN))){SendMessage(window,msg->message,msg->wParam,msg->lParam);return S_OK;}
+    if(!msg)return E_POINTER;if(msg->message==WM_KEYDOWN && (msg->wParam==VK_HOME||msg->wParam=='R'||msg->wParam=='E'||(msg->wParam>=VK_LEFT&&msg->wParam<=VK_DOWN))){SendMessage(window,msg->message,msg->wParam,msg->lParam);return S_OK;}
     IPreviewHandlerFrame* frame=nullptr;HRESULT hr=S_FALSE;if(site && SUCCEEDED(site->QueryInterface(IID_PPV_ARGS(&frame)))){hr=frame->TranslateAccelerator(msg);frame->Release();}return hr;
   }
   HRESULT STDMETHODCALLTYPE SetSite(IUnknown* value) override{if(value)value->AddRef();if(site)site->Release();site=value;return S_OK;}

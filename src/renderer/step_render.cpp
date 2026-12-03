@@ -541,9 +541,18 @@ int main(int argc, char** argv) {
     if (meshOutput) {
       // Local, versioned protocol consumed by the preview DLL. Fixed-width header,
       // interleaved position/normal float triples, then uint32 triangle indices.
+      // header[3]: bit 0 = Y-up, bit 1 = an edge block follows the indices:
+      // uint32 point count (even), then that many float triples, two per line segment.
       if (mesh.verts.empty() || mesh.verts.size() > 2000000 || mesh.tris.size() > 12000000)
         return 7;
-      uint32_t header[] = {0x31504D53, (uint32_t)mesh.verts.size(), (uint32_t)mesh.tris.size(), yUp ? 1u : 0u};
+      std::vector<float> edgePts;
+      for (const auto& line : mesh.edges)
+        for (size_t k = 1; k < line.size(); ++k)
+          for (const V3* p : {&line[k - 1], &line[k]})
+            edgePts.insert(edgePts.end(), {(float)p->x, (float)p->y, (float)p->z});
+      if (edgePts.size() / 3 > 4000000) edgePts.clear();  // too many to be useful: send none
+      const uint32_t flags = (yUp ? 1u : 0u) | 2u;
+      uint32_t header[] = {0x31504D53, (uint32_t)mesh.verts.size(), (uint32_t)mesh.tris.size(), flags};
       if (!writeAll(outFd, std::string((char*)header, sizeof(header)))) return 6;
       std::string packed;
       packed.reserve(mesh.verts.size() * 24);
@@ -555,6 +564,9 @@ int main(int argc, char** argv) {
       if (!writeAll(outFd, packed)) return 6;
       static_assert(sizeof(int) == 4);
       if (!writeAll(outFd, std::string((char*)mesh.tris.data(), mesh.tris.size()*4))) return 6;
+      const uint32_t nEdgePts = (uint32_t)(edgePts.size() / 3);
+      if (!writeAll(outFd, std::string((const char*)&nEdgePts, 4))) return 6;
+      if (nEdgePts && !writeAll(outFd, std::string((const char*)edgePts.data(), edgePts.size() * 4))) return 6;
       return 0;
     }
     std::vector<unsigned char> bgra;

@@ -45,6 +45,7 @@ STEP Interactive Preview (`Install.cmd`), установщик сам их уб�
 | Колесо мыши | масштаб |
 | Двойной щелчок или Home | исходный вид |
 | Стрелки (после щелчка в панели) | поворот шагами |
+| E (после щелчка в панели) | показать / скрыть рёбра |
 
 Без Проводника: перетащите файл STEP или X_T на `preview-test.exe` в папке программы.
 
@@ -179,7 +180,7 @@ preview-test.exe tests\sample-bracket.step --selftest <папка> --registered 
 **A3D STEP Preview** is one installer for Windows 10/11 x64. It adds two things to `.step` / `.stp` and Parasolid
 `.x_t` / `.x_b` files in Explorer:
 isometric **thumbnails** (based on [A3D STEP Thumbnails](https://github.com/AlexPrint3D/step-thumbnails), MIT)
-and an **interactive 3D preview pane** (Alt+P: drag to rotate, wheel to zoom, double-click to reset).
+and an **interactive 3D preview pane** (Alt+P: drag to rotate, wheel to zoom, double-click to reset, E to show or hide edges).
 STEP is read by Open CASCADE 7.7.2; X_T / X_B by an own reader written from the public Parasolid XT Format
 Reference (no Parasolid or SolidWorks needed). Both run in a separate, time-limited process, so Explorer never hangs.
 Download the setup from [Releases](../../releases/latest). The build steps are described above:
