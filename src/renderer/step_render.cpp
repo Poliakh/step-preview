@@ -8,7 +8,9 @@
 //                       the 3D preview (built as step-mesh.exe, see CMakeLists.txt):
 //                       uint32 header {'SMP1', vertexCount, indexCount, yUp},
 //                       then vertexCount x 6 floats (position, normal),
-//                       then indexCount uint32 indices (3 per triangle).
+//                       then indexCount uint32 indices (3 per triangle),
+//                       then the edge blocks flagged in the last header field
+//                       (see the --mesh writer in main).
 //
 // Rendering is pure software (no GPU / OpenGL), so it works inside the
 // Windows thumbnail surrogate process and in headless environments.
@@ -31,6 +33,7 @@
 #include <TopoDS_Edge.hxx>
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
 #include <TopTools_ListIteratorOfListOfShape.hxx>
+#include <TopTools_DataMapOfShapeInteger.hxx>
 #include <Message.hxx>
 #include <Message_Messenger.hxx>
 #include <Message_PrinterOStream.hxx>
@@ -98,7 +101,8 @@ struct Vertex { V3 p; V3 n; };
 struct Mesh {
   std::vector<Vertex> verts;
   std::vector<int> tris;                       // 3 indices per triangle
-  std::vector<std::vector<V3>> edges;          // polylines of B-rep edges
+  std::vector<std::vector<V3>> edges;          // polylines of sharp B-rep edges and boundaries
+  std::vector<std::vector<V3>> tangentEdges;   // polylines of edges where two faces meet tangentially
 };
 
 // ---------------------------------------------------------------- loading
@@ -192,6 +196,7 @@ void buildMesh(const TopoDS_Shape& shape, Mesh& m) {
     BRepMesh_IncrementalMesh mesher(shape, diag * 0.0015, Standard_False, 0.35, Standard_True);
   }
 
+  TopTools_DataMapOfShapeInteger faceBase;  // face -> index of its first node in m.verts
   for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
     const TopoDS_Face& face = TopoDS::Face(ex.Current());
     TopLoc_Location loc;
@@ -201,6 +206,7 @@ void buildMesh(const TopoDS_Shape& shape, Mesh& m) {
     const bool rev = face.Orientation() == TopAbs_REVERSED;
     const int base = (int)m.verts.size();
     const int nn = tri->NbNodes();
+    faceBase.Bind(face, base);
 
     Handle(Geom_Surface) surf;
     try { surf = BRep_Tool::Surface(face); } catch (...) {}
@@ -240,7 +246,11 @@ void buildMesh(const TopoDS_Shape& shape, Mesh& m) {
     }
   }
 
-  // B-rep edges (sharp edges + boundaries); skip seams and smooth (tangent) joins.
+  // B-rep edges: sharp edges and boundaries go to m.edges, tangent joins (the two
+  // faces' normals agree all along the edge, as at the edge of a fillet) to
+  // m.tangentEdges; seams are skipped. The files carry no continuity flags, so
+  // tangency is judged from the mesh normals on both sides of the edge.
+  const double tangentCos = std::cos(12.0 * 3.14159265358979323846 / 180.0);
   TopTools_IndexedDataMapOfShapeListOfShape e2f;
   TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, e2f);
   for (int i = 1; i <= e2f.Extent(); ++i) {
@@ -249,17 +259,32 @@ void buildMesh(const TopoDS_Shape& shape, Mesh& m) {
     const TopTools_ListOfShape& faces = e2f.FindFromIndex(i);
     if (faces.Extent() == 0) continue;
     const TopoDS_Face& f1 = TopoDS::Face(faces.First());
-    if (faces.Extent() >= 2) {
-      const TopoDS_Face& f2 = TopoDS::Face(faces.Last());
-      if (f1.IsSame(f2)) continue;  // seam
-      GeomAbs_Shape cont = BRep_Tool::Continuity(e, f1, f2);
-      if (cont >= GeomAbs_G1) continue;  // tangent join -> no line
-    }
     TopLoc_Location loc;
     Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(f1, loc);
     if (tri.IsNull()) continue;
     Handle(Poly_PolygonOnTriangulation) pot = BRep_Tool::PolygonOnTriangulation(e, tri, loc);
     if (pot.IsNull()) continue;
+    bool tangent = false;
+    if (faces.Extent() >= 2) {
+      const TopoDS_Face& f2 = TopoDS::Face(faces.Last());
+      if (f1.IsSame(f2)) continue;  // seam
+      TopLoc_Location loc2;
+      Handle(Poly_Triangulation) tri2 = BRep_Tool::Triangulation(f2, loc2);
+      Handle(Poly_PolygonOnTriangulation) pot2;
+      if (!tri2.IsNull()) pot2 = BRep_Tool::PolygonOnTriangulation(e, tri2, loc2);
+      if (!pot2.IsNull() && faceBase.IsBound(f1) && faceBase.IsBound(f2)
+          && pot2->NbNodes() == pot->NbNodes()) {
+        const int b1 = faceBase(f1), b2 = faceBase(f2);
+        const TColStd_Array1OfInteger& n1 = pot->Nodes();
+        const TColStd_Array1OfInteger& n2 = pot2->Nodes();
+        tangent = true;
+        for (int k = 0; k < n1.Length() && tangent; ++k) {
+          const size_t i1 = (size_t)(b1 + n1(n1.Lower() + k) - 1), i2 = (size_t)(b2 + n2(n2.Lower() + k) - 1);
+          if (i1 >= m.verts.size() || i2 >= m.verts.size()) { tangent = false; break; }
+          tangent = dot(m.verts[i1].n, m.verts[i2].n) > tangentCos;
+        }
+      }
+    }
     const gp_Trsf tr = loc.Transformation();
     std::vector<V3> line;
     const TColStd_Array1OfInteger& idx = pot->Nodes();
@@ -267,7 +292,7 @@ void buildMesh(const TopoDS_Shape& shape, Mesh& m) {
       gp_Pnt p = tri->Node(idx(k)).Transformed(tr);
       line.push_back({p.X(), p.Y(), p.Z()});
     }
-    if (line.size() >= 2) m.edges.push_back(std::move(line));
+    if (line.size() >= 2) (tangent ? m.tangentEdges : m.edges).push_back(std::move(line));
   }
 }
 
@@ -400,7 +425,8 @@ bool render(const Mesh& m, bool yUp, int size, std::vector<unsigned char>& bgra)
   // B-rep edge lines
   const V3 edgeCol{0.16, 0.18, 0.22};
   const float bias = (float)(0.004 * W);
-  for (const auto& line : m.edges) {
+  for (const auto* list : {&m.edges, &m.tangentEdges})
+  for (const auto& line : *list) {
     for (size_t k = 1; k < line.size(); ++k) {
       V3 a = line[k - 1], b = line[k];
       V3 A{dot(a, right), dot(a, vup), dot(a, eye)}, B{dot(b, right), dot(b, vup), dot(b, eye)};
@@ -490,6 +516,52 @@ bool writeAll(int fd, const std::string& s) {
   return true;
 }
 
+// Writes the mesh in the "SMP1" format read by the preview DLL; returns the exit code.
+int writeMesh(int fd, const Mesh& mesh, bool yUp) {
+  // Local, versioned protocol consumed by the preview DLL. Fixed-width header,
+  // interleaved position/normal float triples, then uint32 triangle indices.
+  // header[3]: bit 0 = Y-up, bit 1 = an edge block follows the indices:
+  // uint32 point count (even), then that many float triples, two per line segment.
+  // Bit 2 = a tangent-edge block follows: uint32 polyline count L, uint32 point
+  // count P, L uint32 polyline lengths (each >= 2, summing to P), P float triples.
+  if (mesh.verts.empty() || mesh.verts.size() > 2000000 || mesh.tris.size() > 12000000)
+    return 7;
+  std::vector<float> edgePts;
+  for (const auto& line : mesh.edges)
+    for (size_t k = 1; k < line.size(); ++k)
+      for (const V3* p : {&line[k - 1], &line[k]})
+        edgePts.insert(edgePts.end(), {(float)p->x, (float)p->y, (float)p->z});
+  if (edgePts.size() / 3 > 4000000) edgePts.clear();  // too many to be useful: send none
+  std::vector<uint32_t> tanLens;
+  std::vector<float> tanPts;
+  for (const auto& line : mesh.tangentEdges) {
+    tanLens.push_back((uint32_t)line.size());
+    for (const V3& p : line) tanPts.insert(tanPts.end(), {(float)p.x, (float)p.y, (float)p.z});
+  }
+  if (tanPts.size() / 3 > 4000000) { tanLens.clear(); tanPts.clear(); }
+  const uint32_t flags = (yUp ? 1u : 0u) | 2u | 4u;
+  uint32_t header[] = {0x31504D53, (uint32_t)mesh.verts.size(), (uint32_t)mesh.tris.size(), flags};
+  if (!writeAll(fd, std::string((char*)header, sizeof(header)))) return 6;
+  std::string packed;
+  packed.reserve(mesh.verts.size() * 24);
+  for (const auto& vertex : mesh.verts) {
+    float v[] = {(float)vertex.p.x, (float)vertex.p.y, (float)vertex.p.z,
+                 (float)vertex.n.x, (float)vertex.n.y, (float)vertex.n.z};
+    packed.append((char*)v, sizeof(v));
+  }
+  if (!writeAll(fd, packed)) return 6;
+  static_assert(sizeof(int) == 4);
+  if (!writeAll(fd, std::string((char*)mesh.tris.data(), mesh.tris.size()*4))) return 6;
+  const uint32_t nEdgePts = (uint32_t)(edgePts.size() / 3);
+  if (!writeAll(fd, std::string((const char*)&nEdgePts, 4))) return 6;
+  if (nEdgePts && !writeAll(fd, std::string((const char*)edgePts.data(), edgePts.size() * 4))) return 6;
+  const uint32_t tanHead[] = {(uint32_t)tanLens.size(), (uint32_t)(tanPts.size() / 3)};
+  if (!writeAll(fd, std::string((const char*)tanHead, sizeof(tanHead)))) return 6;
+  if (!tanLens.empty() && !writeAll(fd, std::string((const char*)tanLens.data(), tanLens.size() * 4))) return 6;
+  if (!tanPts.empty() && !writeAll(fd, std::string((const char*)tanPts.data(), tanPts.size() * 4))) return 6;
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -538,37 +610,7 @@ int main(int argc, char** argv) {
     Mesh mesh;
     buildMesh(shape, mesh);
     lap("mesh");
-    if (meshOutput) {
-      // Local, versioned protocol consumed by the preview DLL. Fixed-width header,
-      // interleaved position/normal float triples, then uint32 triangle indices.
-      // header[3]: bit 0 = Y-up, bit 1 = an edge block follows the indices:
-      // uint32 point count (even), then that many float triples, two per line segment.
-      if (mesh.verts.empty() || mesh.verts.size() > 2000000 || mesh.tris.size() > 12000000)
-        return 7;
-      std::vector<float> edgePts;
-      for (const auto& line : mesh.edges)
-        for (size_t k = 1; k < line.size(); ++k)
-          for (const V3* p : {&line[k - 1], &line[k]})
-            edgePts.insert(edgePts.end(), {(float)p->x, (float)p->y, (float)p->z});
-      if (edgePts.size() / 3 > 4000000) edgePts.clear();  // too many to be useful: send none
-      const uint32_t flags = (yUp ? 1u : 0u) | 2u;
-      uint32_t header[] = {0x31504D53, (uint32_t)mesh.verts.size(), (uint32_t)mesh.tris.size(), flags};
-      if (!writeAll(outFd, std::string((char*)header, sizeof(header)))) return 6;
-      std::string packed;
-      packed.reserve(mesh.verts.size() * 24);
-      for (const auto& vertex : mesh.verts) {
-        float v[] = {(float)vertex.p.x, (float)vertex.p.y, (float)vertex.p.z,
-                     (float)vertex.n.x, (float)vertex.n.y, (float)vertex.n.z};
-        packed.append((char*)v, sizeof(v));
-      }
-      if (!writeAll(outFd, packed)) return 6;
-      static_assert(sizeof(int) == 4);
-      if (!writeAll(outFd, std::string((char*)mesh.tris.data(), mesh.tris.size()*4))) return 6;
-      const uint32_t nEdgePts = (uint32_t)(edgePts.size() / 3);
-      if (!writeAll(outFd, std::string((const char*)&nEdgePts, 4))) return 6;
-      if (nEdgePts && !writeAll(outFd, std::string((const char*)edgePts.data(), edgePts.size() * 4))) return 6;
-      return 0;
-    }
+    if (meshOutput) return writeMesh(outFd, mesh, yUp);
     std::vector<unsigned char> bgra;
     if (!render(mesh, yUp, size, bgra)) { std::fprintf(stderr, "nothing to render\n"); return 4; }
     lap("render");

@@ -3,13 +3,20 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [2.2.0] — 2026-12-04
+
+Edges in the 3D preview (tangent joins dash-dot), a dark grey model, and a fix for an empty preview pane after an update.
 
 ### Added
-- The 3D preview draws the model edges (sharp edges and face boundaries, as on the thumbnails).
-  `E` shows or hides them. `step-mesh.exe` sends them after the triangles (bit 1 of the header flags).
+- The 3D preview draws the model edges: sharp edges and face boundaries as solid lines, edges where
+  two faces meet tangentially (fillet boundaries) as thin, lighter dash-dot lines. `E` shows or hides
+  them. Tangency is judged from the mesh normals on both sides of the edge (within 12°).
+  `step-mesh.exe` sends the edges after the triangles (bits 1 and 2 of the header flags).
 - Opt-in diagnostic log of the preview DLL: create `%USERPROFILE%\AppData\LocalLow\A3D STEP Preview`
   and `preview.log` there records the Explorer calls, the converter run and any error.
+
+### Changed
+- The model in the 3D preview is dark grey instead of blue; edges are drawn almost black.
 
 ### Fixed
 - After the installer restarted the preview host, File Explorer windows that were already open showed

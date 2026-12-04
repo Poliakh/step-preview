@@ -62,7 +62,8 @@ struct Handle {
 };
 struct Vertex {float x,y,z,nx,ny,nz;};
 struct Point {float x,y,z;};
-struct Model {std::vector<Vertex> vertices; std::vector<uint32_t> indices; std::vector<Point> edges; /* line segments: point pairs */};
+struct Model {std::vector<Vertex> vertices; std::vector<uint32_t> indices; std::vector<Point> edges; /* line segments: point pairs */
+  std::vector<Point> tangent; std::vector<uint32_t> tangentLengths; /* polylines of tangent edges, drawn dash-dot */};
 struct Rotation {
   double w=1,x=0,y=0,z=0;
   static Rotation axis(double degrees,double ax,double ay,double az){double h=degrees*3.14159265358979323846/360;double s=std::sin(h);return {std::cos(h),ax*s,ay*s,az*s};}
@@ -120,7 +121,7 @@ class Preview final:public IPreviewHandler,public IInitializeWithStream,public I
         InvalidateRect(hwnd,nullptr,FALSE);return 0;
       case WM_TIMER:
         if(p->done){if(p->worker.joinable())p->worker.join();p->model=std::move(p->pending);KillTimer(hwnd,1);SetWindowTextW(hwnd,p->model.indices.empty()?L"Preview error":L"Model ready");InvalidateRect(hwnd,nullptr,FALSE);
-          trace("loaded: %zu vertices, %zu indices, %zu edge points, error '%s'",p->model.vertices.size(),p->model.indices.size(),p->model.edges.size(),narrow(p->error).c_str());}
+          trace("loaded: %zu vertices, %zu indices, %zu edge points, %zu tangent-edge points, error '%s'",p->model.vertices.size(),p->model.indices.size(),p->model.edges.size(),p->model.tangent.size(),narrow(p->error).c_str());}
         else if(!p->timedOut && GetTickCount64()-p->started>60000){p->timedOut=true;trace("timed out");p->kill();}
         return 0;
     }
@@ -175,7 +176,7 @@ class Preview final:public IPreviewHandler,public IInitializeWithStream,public I
     inputW.close();
     uint32_t head[4]{};
     {bool got=!cancel && offset==bytes.size() && readExact(outputR.h,head,sizeof(head));trace("sent %zu of %zu bytes; header %s %08x %u %u %u",offset,bytes.size(),got?"read":"missing",head[0],head[1],head[2],head[3]);}
-    if(cancel || offset!=bytes.size() || head[0]!=0x31504D53 || !head[1] || head[1]>2000000 || !head[2] || head[2]>12000000 || head[2]%3 || head[3]>3){error=L"Invalid, unsupported or overly complex model file.";return;}
+    if(cancel || offset!=bytes.size() || head[0]!=0x31504D53 || !head[1] || head[1]>2000000 || !head[2] || head[2]>12000000 || head[2]%3 || head[3]>7){error=L"Invalid, unsupported or overly complex model file.";return;}
     Model result;result.vertices.resize(head[1]);result.indices.resize(head[2]);
     if(!readExact(outputR.h,result.vertices.data(),result.vertices.size()*sizeof(Vertex))||!readExact(outputR.h,result.indices.data(),result.indices.size()*4)){error=L"Model conversion did not finish.";return;}
     // Optional block of B-rep edges: point count, then point pairs (one per line segment).
@@ -184,6 +185,15 @@ class Preview final:public IPreviewHandler,public IInitializeWithStream,public I
       if(!readExact(outputR.h,&count,4) || count>4000000 || count%2){error=L"Model conversion did not finish.";return;}
       result.edges.resize(count);
       if(count && !readExact(outputR.h,result.edges.data(),count*sizeof(Point))){error=L"Model conversion did not finish.";return;}
+    }
+    // Optional block of tangent edges: polyline count, point count, polyline lengths, points.
+    if(head[3]&4){
+      uint32_t th[2]{};
+      if(!readExact(outputR.h,th,sizeof(th)) || th[1]>4000000 || th[0]>th[1]/2){error=L"Model conversion did not finish.";return;}
+      result.tangentLengths.resize(th[0]);result.tangent.resize(th[1]);
+      if((th[0] && !readExact(outputR.h,result.tangentLengths.data(),th[0]*4)) || (th[1] && !readExact(outputR.h,result.tangent.data(),th[1]*sizeof(Point)))){error=L"Model conversion did not finish.";return;}
+      uint64_t sum=0;for(auto n:result.tangentLengths){if(n<2){sum=UINT64_MAX;break;}sum+=n;}
+      if(sum!=th[1]){result.tangent.clear();result.tangentLengths.clear();}
     }
     if(WaitForSingleObject(process.h,5000)!=WAIT_OBJECT_0){error=L"Renderer did not exit.";return;}
     DWORD code=1;GetExitCodeProcess(process.h,&code);trace("step-mesh exit code %lu",code);if(code || cancel){error=L"Model conversion stopped.";return;}
@@ -198,7 +208,8 @@ class Preview final:public IPreviewHandler,public IInitializeWithStream,public I
     if(!(radius>0) || !std::isfinite(radius)){error=L"Empty geometry.";return;}
     for(auto& v:result.vertices){float* f=&v.x;for(int j=0;j<3;++j)f[j]=(float)(((double)f[j]-((double)hi[j]+lo[j])*0.5)/radius);}
     for(auto& e:result.edges)if(!std::isfinite(e.x)||!std::isfinite(e.y)||!std::isfinite(e.z)){result.edges.clear();break;}
-    for(auto& e:result.edges){
+    for(auto& e:result.tangent)if(!std::isfinite(e.x)||!std::isfinite(e.y)||!std::isfinite(e.z)){result.tangent.clear();result.tangentLengths.clear();break;}
+    for(auto* list:{&result.edges,&result.tangent})for(auto& e:*list){
       if(head[3]&1){std::swap(e.y,e.z);e.z=-e.z;}
       float* f=&e.x;for(int j=0;j<3;++j)f[j]=(float)(((double)f[j]-((double)hi[j]+lo[j])*0.5)/radius);
     }
@@ -215,18 +226,26 @@ class Preview final:public IPreviewHandler,public IInitializeWithStream,public I
       orientation.apply();
       glEnable(GL_DEPTH_TEST);glEnable(GL_LIGHTING);glEnable(GL_LIGHT0);glEnable(GL_NORMALIZE);glEnable(GL_COLOR_MATERIAL);
       GLfloat ambient[]={0.35f,0.35f,0.35f,1};glLightModelfv(GL_LIGHT_MODEL_AMBIENT,ambient);glLightModeli(GL_LIGHT_MODEL_TWO_SIDE,GL_TRUE);
-      glColor3f(0.45f,0.66f,0.88f);glEnableClientState(GL_VERTEX_ARRAY);glEnableClientState(GL_NORMAL_ARRAY);
+      glColor3f(0.40f,0.42f,0.45f);glEnableClientState(GL_VERTEX_ARRAY);glEnableClientState(GL_NORMAL_ARRAY);
       glVertexPointer(3,GL_FLOAT,sizeof(Vertex),&model.vertices[0].x);glNormalPointer(GL_FLOAT,sizeof(Vertex),&model.vertices[0].nx);
       // Push the faces back a little so the edge lines drawn on them win the depth test.
       glEnable(GL_POLYGON_OFFSET_FILL);glPolygonOffset(1.0f,1.0f);
       glDrawElements(GL_TRIANGLES,(GLsizei)model.indices.size(),GL_UNSIGNED_INT,model.indices.data());
       glDisable(GL_POLYGON_OFFSET_FILL);glDisableClientState(GL_NORMAL_ARRAY);
       if(showEdges && !model.edges.empty()){
-        glDisable(GL_LIGHTING);glColor3f(0.16f,0.18f,0.22f);glLineWidth(1.0f);
+        glDisable(GL_LIGHTING);glColor3f(0.06f,0.07f,0.08f);glLineWidth(1.0f);
         glEnable(GL_LINE_SMOOTH);glHint(GL_LINE_SMOOTH_HINT,GL_NICEST);glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
         glVertexPointer(3,GL_FLOAT,sizeof(Point),&model.edges[0].x);
         glDrawArrays(GL_LINES,0,(GLsizei)model.edges.size());
         glDisable(GL_BLEND);glDisable(GL_LINE_SMOOTH);
+      }
+      if(showEdges && !model.tangent.empty()){
+        // Tangent joins (fillet boundaries): dash-dot, one strip per edge so the pattern runs on.
+        glDisable(GL_LIGHTING);glColor3f(0.27f,0.29f,0.32f);glLineWidth(1.0f);
+        glEnable(GL_LINE_STIPPLE);glLineStipple(2,0x18FF);
+        glVertexPointer(3,GL_FLOAT,sizeof(Point),&model.tangent[0].x);
+        GLint first=0;for(auto n:model.tangentLengths){glDrawArrays(GL_LINE_STRIP,first,(GLsizei)n);first+=(GLint)n;}
+        glDisable(GL_LINE_STIPPLE);
       }
       glDisableClientState(GL_VERTEX_ARRAY);SwapBuffers(dc);wglMakeCurrent(nullptr,nullptr);
     }else{FillRect(ps.hdc,&r,(HBRUSH)(COLOR_WINDOW+1));SetBkMode(ps.hdc,TRANSPARENT);SetTextColor(ps.hdc,RGB(55,65,80));
