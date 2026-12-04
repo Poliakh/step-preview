@@ -3,6 +3,30 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [2.4.0] — 2026-12-04
+
+Rotation about the point under the cursor, and flat faces of some X_T files no longer lose part
+of their surface.
+
+### Added
+- Rotation about the cursor, off by default: a drag turns the model about the point of it under
+  the cursor (marked while dragging) instead of about its centre; pressing over empty space still
+  turns it about the centre. Turn it on or off with `P` in the preview pane or with the installer
+  component "Rotate about the point under the cursor"; stored per user next to `CadNavigation`,
+  value `OrbitAtCursor`.
+- `preview-test.exe --selftest` also checks rotation about the cursor, and reads the frames the
+  view draws from a file (`A3D_VIEW_CAPTURE`) instead of the screen, so it passes while the window
+  is covered by a full-screen one.
+
+### Fixed
+- X_T: a flat face written on a curved B-surface (a ruled sheet that is flat only where the face
+  is) came out with part of it missing, which looked like a lost fillet band around the part. Such
+  a face is now built on the plane of its boundary when the surface inside stays within 0.1 % of
+  the face size from that plane.
+- X_T: a cone closed at its apex (the tip of a drilled hole) was dropped; it is now built from the
+  apex to the rim.
+- X_T: the model size reported by `xt-dump` no longer includes the untrimmed extent of B-surfaces.
+
 ## [2.3.0] — 2026-12-04
 
 The 3D preview no longer takes the preview host down with it, and optional CAD-style navigation.

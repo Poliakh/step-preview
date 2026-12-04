@@ -240,7 +240,7 @@ public:
   HRESULT STDMETHODCALLTYPE QueryFocus(HWND* hwnd) override{if(!hwnd)return E_POINTER;*hwnd=GetFocus();return S_OK;}
   HRESULT STDMETHODCALLTYPE TranslateAccelerator(MSG* msg) override{
     if(!msg)return E_POINTER;
-    if(msg->message==WM_KEYDOWN && (msg->wParam==VK_HOME||msg->wParam=='R'||msg->wParam=='E'||msg->wParam=='N'||(msg->wParam>=VK_LEFT&&msg->wParam<=VK_DOWN))){
+    if(msg->message==WM_KEYDOWN && (msg->wParam==VK_HOME||msg->wParam=='R'||msg->wParam=='E'||msg->wParam=='N'||msg->wParam=='P'||(msg->wParam>=VK_LEFT&&msg->wParam<=VK_DOWN))){
       if(HWND v=view()){PostMessageW(v,msg->message,msg->wParam,msg->lParam);return S_OK;}
     }
     IPreviewHandlerFrame* frame=nullptr;HRESULT hr=S_FALSE;if(site && SUCCEEDED(site->QueryInterface(IID_PPV_ARGS(&frame)))){hr=frame->TranslateAccelerator(msg);frame->Release();}return hr;

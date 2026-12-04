@@ -14,7 +14,7 @@ Unicode true
 !include "Sections.nsh"
 
 !ifndef VERSION
-  !define VERSION "2.3.0"
+  !define VERSION "2.4.0"
 !endif
 !define PAYLOAD "payload"
 
@@ -101,6 +101,12 @@ LangString SEC_NAV     ${LANG_ENGLISH}   "CAD-style navigation"
 LangString DESC_NAV    ${LANG_RUSSIAN}   "В 3D-просмотре: правая кнопка двигает деталь, колесо приближает к точке под курсором. Переключается и клавишей N."
 LangString DESC_NAV    ${LANG_UKRAINIAN} "У 3D-перегляді: права кнопка зсуває деталь, коліщатко наближає до точки під курсором. Перемикається і клавішею N."
 LangString DESC_NAV    ${LANG_ENGLISH}   "In the 3D preview: right-drag moves the part, the wheel zooms toward the cursor. The N key toggles it too."
+LangString SEC_ORBIT   ${LANG_RUSSIAN}   "Вращение вокруг точки под курсором"
+LangString SEC_ORBIT   ${LANG_UKRAINIAN} "Обертання навколо точки під курсором"
+LangString SEC_ORBIT   ${LANG_ENGLISH}   "Rotate about the point under the cursor"
+LangString DESC_ORBIT  ${LANG_RUSSIAN}   "В 3D-просмотре деталь вращается вокруг точки, на которой нажата кнопка мыши, а не вокруг своего центра. Переключается и клавишей P."
+LangString DESC_ORBIT  ${LANG_UKRAINIAN} "У 3D-перегляді деталь обертається навколо точки, на якій натиснуто кнопку миші, а не навколо свого центру. Перемикається і клавішею P."
+LangString DESC_ORBIT  ${LANG_ENGLISH}   "In the 3D preview the part turns about the point where the mouse button was pressed, not about its centre. The P key toggles it too."
 LangString NEED_X64    ${LANG_RUSSIAN}   "Для ${APPNAME} нужна 64-битная Windows."
 LangString NEED_X64    ${LANG_UKRAINIAN} "Для ${APPNAME} потрібна 64-бітна Windows."
 LangString NEED_X64    ${LANG_ENGLISH}   "${APPNAME} requires 64-bit Windows."
@@ -341,13 +347,22 @@ SectionEnd
 Section /o "$(SEC_NAV)" SecNav
 SectionEnd
 
-; The CAD navigation box shows the current setting (off unless turned on before).
+Section /o "$(SEC_ORBIT)" SecOrbit
+SectionEnd
+
+; The view option boxes show the current settings (off unless turned on before).
 Function InitNav
   ReadRegDWORD $0 HKCU "${VIEW_KEY}" "CadNavigation"
   ${If} $0 == 1
     !insertmacro SelectSection ${SecNav}
   ${Else}
     !insertmacro UnselectSection ${SecNav}
+  ${EndIf}
+  ReadRegDWORD $0 HKCU "${VIEW_KEY}" "OrbitAtCursor"
+  ${If} $0 == 1
+    !insertmacro SelectSection ${SecOrbit}
+  ${Else}
+    !insertmacro UnselectSection ${SecOrbit}
   ${EndIf}
 FunctionEnd
 
@@ -368,6 +383,11 @@ Section "-Finish"
   ${Else}
     WriteRegDWORD HKCU "${VIEW_KEY}" "CadNavigation" 0
   ${EndIf}
+  ${If} ${SectionIsSelected} ${SecOrbit}
+    WriteRegDWORD HKCU "${VIEW_KEY}" "OrbitAtCursor" 1
+  ${Else}
+    WriteRegDWORD HKCU "${VIEW_KEY}" "OrbitAtCursor" 0
+  ${EndIf}
   ; Files that were in use were renamed and new copies are already in place,
   ; so the leftovers can wait for the next reboot without asking for one now.
   SetRebootFlag false
@@ -383,6 +403,7 @@ SectionEnd
   !insertmacro MUI_DESCRIPTION_TEXT ${SecPrev}  "$(DESC_PREV)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SecXt}    "$(DESC_XT)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SecNav}   "$(DESC_NAV)"
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecOrbit} "$(DESC_ORBIT)"
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 ; ---------------------------------------------------------------------------

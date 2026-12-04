@@ -41,18 +41,24 @@ STEP Interactive Preview (`Install.cmd`), установщик сам их уб�
 
 | Действие | Что делает |
 | --- | --- |
-| Левая кнопка + перетаскивание | свободное вращение (без ограничения угла) |
+| Левая кнопка + перетаскивание | свободное вращение (без ограничения угла); с опцией «вокруг курсора» — вокруг точки детали под курсором |
 | Колесо мыши | масштаб (с CAD-навигацией — к точке под курсором) |
 | Правая кнопка + перетаскивание | сдвиг модели (только с CAD-навигацией) |
 | Двойной щелчок или Home | исходный вид |
 | Стрелки (после щелчка в панели) | поворот шагами |
 | E (после щелчка в панели) | показать / скрыть рёбра (касательные стыки — штрихпунктиром) |
 | N (после щелчка в панели) | включить / выключить CAD-навигацию |
+| P (после щелчка в панели) | включить / выключить вращение вокруг точки под курсором |
 
 **CAD-навигация** (по умолчанию выключена): правая кнопка двигает модель, колесо приближает к
 точке под курсором. Включается клавишей `N` в области просмотра или компонентом установщика
 «Навигация как в CAD». Настройка хранится для каждого пользователя в
 `HKCU\Software\AppDataLow\A3D STEP Preview`, значение `CadNavigation` (1 — включена, 0 — выключена).
+
+**Вращение вокруг точки под курсором** (по умолчанию выключено): деталь поворачивается вокруг
+точки, на которой нажата левая кнопка (пока тянете, она отмечена оранжевой точкой), а не вокруг
+своего центра. Если нажать на пустое место, вращение идёт вокруг центра. Включается клавишей `P`
+или компонентом установщика «Вращение вокруг точки под курсором»; значение `OrbitAtCursor` там же.
 
 Без Проводника: перетащите файл STEP или X_T на `preview-test.exe` в папке программы.
 
@@ -176,7 +182,9 @@ installer\build.cmd               :: -> installer\A3D-STEP-Preview-<версия
 `build-msvc\`, Visual C++ runtime из Visual Studio, лицензии и `ПРОЧИТАЙ.txt`.
 Другие папки с файлами можно указать так: `installer\build.cmd -ThumbDir <папка> -PreviewDir <папка>`.
 
-Автотест 3D-просмотра (проверяет загрузку, вращение, масштаб, сброс и полный оборот):
+Автотест 3D-просмотра (проверяет загрузку, вращение, масштаб, сброс, полный оборот, сдвиг правой
+кнопкой и вращение вокруг курсора; кадры берутся из самого просмотра, а не с экрана, поэтому тест
+проходит, даже если окно закрыто другим):
 
 ```bat
 preview-test.exe tests\sample-bracket.step --selftest <папка для кадров>
@@ -199,7 +207,8 @@ preview-test.exe tests\sample-bracket.step --selftest <папка> --registered 
 `.x_t` / `.x_b` files in Explorer:
 isometric **thumbnails** (based on [A3D STEP Thumbnails](https://github.com/AlexPrint3D/step-thumbnails), MIT)
 and an **interactive 3D preview pane** (Alt+P: drag to rotate, wheel to zoom, double-click to reset, E to show or hide edges;
-optional CAD navigation, N: right-drag moves, the wheel zooms toward the cursor).
+optional CAD navigation, N: right-drag moves, the wheel zooms toward the cursor;
+optional rotation about the point under the cursor, P).
 STEP is read by Open CASCADE 7.7.2; X_T / X_B by an own reader written from the public Parasolid XT Format
 Reference (no Parasolid or SolidWorks needed). Both run in a separate, time-limited process, so Explorer never hangs.
 Download the setup from [Releases](../../releases/latest). The build steps are described above:
