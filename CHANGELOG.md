@@ -3,6 +3,20 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [2.4.1] — 2026-12-04
+
+The rounded band around some X_T parts that 2.4.0 meant to restore is now really there.
+
+### Fixed
+- X_T: a face shaped like a ring on a B-surface that closes on itself (a sheet swept all round
+  the part) was built as the region inside its inner loop, so a rounded band around the part was
+  missing and the inside of the part showed through. Such surfaces are now made periodic, so
+  healing adds the seam the face needs.
+
+### Removed
+- The 2.4.0 rebuild of flat faces on curved B-surfaces on the plane of their boundary. It was based
+  on a wrong reading of the same defect and no longer applies to any test file.
+
 ## [2.4.0] — 2026-12-04
 
 Rotation about the point under the cursor, and flat faces of some X_T files no longer lose part

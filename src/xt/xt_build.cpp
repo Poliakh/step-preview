@@ -3,8 +3,6 @@
 
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
-#include <BRepClass_FaceClassifier.hxx>
-#include <BRepLib_FindSurface.hxx>
 #include <BRepTools.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <IMeshTools_Parameters.hxx>
@@ -331,8 +329,21 @@ class Builder {
     TColStd_Array1OfInteger UM(1, (int)uk.size()), VM(1, (int)vk.size());
     for (size_t i = 0; i < uk.size(); ++i) { UK((int)i + 1) = uk[i]; UM((int)i + 1) = um[i]; }
     for (size_t i = 0; i < vk.size(); ++i) { VK((int)i + 1) = vk[i]; VM((int)i + 1) = vm[i]; }
-    if (rational) return new Geom_BSplineSurface(poles, w, UK, VK, UM, VM, ud, vd);
-    return new Geom_BSplineSurface(poles, UK, VK, UM, VM, ud, vd);
+    Handle(Geom_BSplineSurface) s = rational ? new Geom_BSplineSurface(poles, w, UK, VK, UM, VM, ud, vd)
+                                             : new Geom_BSplineSurface(poles, UK, VK, UM, VM, ud, vd);
+    // A surface that closes on itself (a sheet swept all round a part, say) is made periodic:
+    // healing then adds the seam a face around it needs. Without it a ring-shaped face on
+    // such a surface was built as the region inside its inner loop, and a rounded band all
+    // round a part went missing.
+    try {
+      if (s->IsUClosed() && !s->IsUPeriodic()) s->SetUPeriodic();
+    } catch (const Standard_Failure&) {
+    }
+    try {
+      if (s->IsVClosed() && !s->IsVPeriodic()) s->SetVPeriodic();
+    } catch (const Standard_Failure&) {
+    }
+    return s;
   }
 
   // ------------------------------------------------------------ curves
@@ -634,68 +645,6 @@ class Builder {
     const Node* v = node(vertexIdx, T_VERTEX);
     const Node* pt = v ? node(v->ptr("point")) : nullptr;
     return pt && P(*pt, "pvec", p);
-  }
-
-  // Some exporters write a flat face on a curved B-surface (a ruled sheet that is flat only
-  // where the face is). The mesher handles a large trimmed region of such a surface badly:
-  // a flat back face of about 80 mm came out as a few long triangles with half of it
-  // missing. When the face boundary lies in one plane and the surface inside the face does
-  // too, the face is rebuilt on that plane with the same wires. Null when that does not fit.
-  static TopoDS_Shape onBoundaryPlane(const TopoDS_Face& F, const Handle(Geom_Surface)& surf) {
-    auto none = [](const char* why) {
-      if (std::getenv("XT_DEBUG")) std::fprintf(stderr, "  not flat: %s\n", why);
-      return TopoDS_Shape();
-    };
-    try {
-      // Size from the boundary: the box of the face itself spans the whole surface.
-      Bnd_Box box;
-      for (TopExp_Explorer e(F, TopAbs_EDGE); e.More(); e.Next()) BRepBndLib::AddOptimal(e.Current(), box, Standard_False, Standard_False);
-      if (box.IsVoid()) return none("no boundary");
-      const double diag = std::sqrt(box.SquareExtent());
-      // Well below the mesh deflection, so the flattened face looks the same.
-      const double tol = std::max(1e-3 * diag, 1e-7);
-      BRepLib_FindSurface find(F, tol, Standard_True /*only a plane*/);
-      if (!find.Found()) return none("boundary not in a plane");
-      Handle(Geom_Plane) plane = Handle(Geom_Plane)::DownCast(find.Surface());
-      if (plane.IsNull()) return none("boundary not in a plane");
-      gp_Pln pln = plane->Pln().Transformed(find.Location().Transformation());
-
-      // The surface inside the face must lie in that plane as well; also take its normal there.
-      double u0 = 0, u1 = 0, v0 = 0, v1 = 0;
-      BRepTools::UVBounds(F, u0, u1, v0, v1);
-      const int N = 24;
-      int inside = 0;
-      double along = 0, worst = 0;
-      for (int i = 0; i <= N; ++i) {
-        for (int j = 0; j <= N; ++j) {
-          gp_Pnt2d uv(u0 + (u1 - u0) * i / N, v0 + (v1 - v0) * j / N);
-          BRepClass_FaceClassifier cls(F, uv, Precision::PConfusion());
-          if (cls.State() != TopAbs_IN) continue;
-          gp_Pnt p;
-          gp_Vec du, dv;
-          surf->D1(uv.X(), uv.Y(), p, du, dv);
-          worst = std::max(worst, pln.Distance(p));
-          along += du.Crossed(dv).Dot(gp_Vec(pln.Axis().Direction())) > 0 ? 1 : -1;
-          ++inside;
-        }
-      }
-      if (std::getenv("XT_DEBUG")) std::fprintf(stderr, "  %d samples, off the boundary plane by %g (tolerance %g)\n", inside, worst, tol);
-      if (worst > tol) return none("surface off the boundary plane");
-      if (inside < 8 || std::abs(along) < inside * 0.9) return none("surface normal unclear");
-      // Keep the natural normal of the surface so the wire orientations stay valid.
-      gp_Ax3 ax = pln.Position();
-      if (along < 0) ax.ZReverse();
-
-      TopoDS_Face G;
-      BRep_Builder bb;
-      bb.MakeFace(G, new Geom_Plane(ax), BRep_Tool::Tolerance(F));
-      for (TopExp_Explorer w(F.Oriented(TopAbs_FORWARD), TopAbs_WIRE); w.More(); w.Next()) bb.Add(G, w.Current());
-      FixJob job{&G};
-      if (!guarded(runFix, &job) || !job.ok || job.out.ShapeType() != TopAbs_FACE) return none("healing failed");
-      return F.Orientation() == TopAbs_FORWARD ? job.out : job.out.Oriented(TopAbs_REVERSED);
-    } catch (const Standard_Failure&) {
-      return none("exception");
-    }
   }
 
   // A cone closed at its apex, such as the tip of a drilled hole: one wire (the rim) and a
@@ -1006,13 +955,6 @@ class Builder {
     if (guarded(runFix, &job) && job.ok) {
       if (dbg) { std::fprintf(stderr, "  healed\n"); std::fflush(stderr); }
       result = job.out;
-      if (sn->type == T_B_SURFACE && result.ShapeType() == TopAbs_FACE) {
-        TopoDS_Shape flat = onBoundaryPlane(TopoDS::Face(result), s->s);
-        if (!flat.IsNull()) {
-          if (dbg) { std::fprintf(stderr, "  rebuilt on its boundary plane\n"); std::fflush(stderr); }
-          result = flat;
-        }
-      }
     } else if (sn->type == T_CONE && wires == 1 && xtLoops == 2) {
       result = coneToApex(F, fn, s);
       if (result.IsNull()) return TopoDS_Shape();
