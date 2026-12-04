@@ -31,7 +31,7 @@ X_T и X_B — собственным модулем по открытому о�
 Если на компьютере уже стоят отдельные A3D STEP Thumbnails или экспериментальный
 STEP Interactive Preview (`Install.cmd`), установщик сам их уберёт и поставит общую версию.
 
-Тихая установка: `A3D-STEP-Preview-2.2.0-setup.exe /S`.
+Тихая установка: `A3D-STEP-Preview-2.3.0-setup.exe /S`.
 
 ## Как пользоваться
 
@@ -42,10 +42,17 @@ STEP Interactive Preview (`Install.cmd`), установщик сам их уб�
 | Действие | Что делает |
 | --- | --- |
 | Левая кнопка + перетаскивание | свободное вращение (без ограничения угла) |
-| Колесо мыши | масштаб |
+| Колесо мыши | масштаб (с CAD-навигацией — к точке под курсором) |
+| Правая кнопка + перетаскивание | сдвиг модели (только с CAD-навигацией) |
 | Двойной щелчок или Home | исходный вид |
 | Стрелки (после щелчка в панели) | поворот шагами |
 | E (после щелчка в панели) | показать / скрыть рёбра (касательные стыки — штрихпунктиром) |
+| N (после щелчка в панели) | включить / выключить CAD-навигацию |
+
+**CAD-навигация** (по умолчанию выключена): правая кнопка двигает модель, колесо приближает к
+точке под курсором. Включается клавишей `N` в области просмотра или компонентом установщика
+«Навигация как в CAD». Настройка хранится для каждого пользователя в
+`HKCU\Software\AppDataLow\A3D STEP Preview`, значение `CadNavigation` (1 — включена, 0 — выключена).
 
 Без Проводника: перетащите файл STEP или X_T на `preview-test.exe` в папке программы.
 
@@ -70,8 +77,8 @@ Windows может показывать старые значки из кэша:
 | --- | --- |
 | `stepthumb.dll` | Обработчик миниатюр (`IThumbnailProvider`). Передаёт файл в `stepthumb-render.exe` по каналу (pipe) и получает обратно картинку. |
 | `stepthumb-render.exe` | Читает STEP (Open CASCADE) или X_T / X_B (`src/xt`), строит сетку и рисует программным растеризатором: сглаживание, рёбра, контур. Видеокарта не нужна. Лимит 45 с. |
-| `step-preview-2.dll` | Обработчик области просмотра (`IPreviewHandler`), работает в `prevhost.exe`. Показывает модель через OpenGL и обрабатывает мышь и клавиатуру. |
-| `step-mesh.exe` | Та же программа, но в режиме `--mesh`: отдаёт в DLL треугольную сетку. Лимиты: 60 с, 2 ГБ памяти, 128 МБ на файл, до 4 млн треугольников. |
+| `step-preview-2.dll` | Обработчик области просмотра (`IPreviewHandler`), работает в `prevhost.exe`. Создаёт окно в области просмотра и запускает в нём `step-mesh.exe`; сам OpenGL не использует. Если `step-mesh.exe` не смог прочитать файл или упал, запускает его заново (до трёх раз). |
+| `step-mesh.exe` | Та же программа, но в режиме `--view <окно>`: читает модель и показывает её через OpenGL в дочернем окне области просмотра, обрабатывает мышь и клавиатуру. Сбой видеодрайвера завершает только этот процесс, Проводник продолжает работать. Режим `--mesh` отдаёт треугольную сетку в stdout. Лимиты: 60 с, 2 ГБ памяти, 128 МБ на файл, до 4 млн треугольников. |
 | `preview-test.exe` | Отдельное окно с тем же 3D-компонентом, для проверки и автотеста. |
 | `msvcp140*.dll`, `vcruntime140*.dll`, … | Microsoft Visual C++ runtime для обоих EXE. Лежит рядом с ними, отдельно ставить не нужно. |
 
@@ -117,6 +124,11 @@ build-msvc\xt-dump.exe --seconds 28 большая-сборка.x_t   :: с те
 выберите файл: в `preview.log` появятся вызовы Проводника, запуск `step-mesh.exe` и ошибки.
 Удалите папку, и журнал больше не пишется.
 
+**Нагрузочный тест области просмотра.** `preview-stress.exe <список.txt> <журнал> --low --rounds 3 --dwell 0 --paintstorm`
+открывает файлы из списка (по одному пути в строке, UTF-8) в настоящем `prevhost.exe` так же, как
+Проводник: один объект на все файлы, изменения размера, мышь, клавиши, частая перерисовка. `--low`
+запускает его с низким уровнем целостности, как у Проводника. Код выхода — число падений хоста.
+
 Если когда-нибудь понадобится другая схема, папку с файлами схемы Parasolid можно указать в
 переменной `XT_SCHEMA_DIR`: они заменят встроенную таблицу. Таблицу заново делает
 `python tools/gen_xt_schema.py <папка схем> > src/xt/xt_schema_data.inc`.
@@ -125,10 +137,11 @@ build-msvc\xt-dump.exe --seconds 28 большая-сборка.x_t   :: с те
 
 ```
 src/handler/        stepthumb.dll        — обработчик миниатюр
-src/renderer/       stepthumb-render.exe — рендер миниатюр; он же step-mesh.exe (режим --mesh)
+src/renderer/       stepthumb-render.exe — рендер миниатюр; он же step-mesh.exe (режимы --view и --mesh;
+                    3D-окно — mesh_view.cpp)
 src/xt/             чтение Parasolid X_T / X_B (xt_reader) и перевод в Open CASCADE (xt_build)
 src/preview/        step-preview-2.dll   — обработчик области просмотра (3D)
-tools/              preview_test.cpp (тестовое окно), xt_dump.cpp, gen_xt_schema.py,
+tools/              preview_test.cpp (тестовое окно), preview_stress.cpp (нагрузочный тест), xt_dump.cpp, gen_xt_schema.py,
                     test_handler.cpp, make_sample.cpp, make_icon.py
 tests/              тестовые STEP-файлы
 installer/          installer.nsi (NSIS), build.cmd, collect-payload.ps1, ПРОЧИТАЙ.txt
@@ -174,7 +187,7 @@ preview-test.exe tests\sample-bracket.step --selftest <папка> --registered 
 
 - Миниатюры: [A3D STEP Thumbnails](https://github.com/AlexPrint3D/step-thumbnails) от A3D (AlexPrint3D), лицензия MIT.
   Это **неофициальная сборка**. Автор A3D её не выпускал.
-- 3D-просмотр (`src/preview`, режим `--mesh` в рендере, `tools/preview_test.cpp`), чтение X_T / X_B (`src/xt`) и общий установщик добавлены в этом репозитории. Лицензия та же, MIT ([LICENSE](LICENSE)).
+- 3D-просмотр (`src/preview`, режимы `--view` и `--mesh` в рендере, `src/renderer/mesh_view.cpp`, `tools/preview_test.cpp`), чтение X_T / X_B (`src/xt`) и общий установщик добавлены в этом репозитории. Лицензия та же, MIT ([LICENSE](LICENSE)).
 - `stepthumb-render.exe` и `step-mesh.exe` статически собраны с [Open CASCADE Technology](https://dev.opencascade.org) 7.7.2
   (LGPL 2.1 с исключением Open CASCADE, см. [licenses/](licenses)). Исходники и скрипты для пересборки с любой совместимой версией OCCT лежат здесь же.
 
@@ -185,7 +198,8 @@ preview-test.exe tests\sample-bracket.step --selftest <папка> --registered 
 **A3D STEP Preview** is one installer for Windows 10/11 x64. It adds two things to `.step` / `.stp` and Parasolid
 `.x_t` / `.x_b` files in Explorer:
 isometric **thumbnails** (based on [A3D STEP Thumbnails](https://github.com/AlexPrint3D/step-thumbnails), MIT)
-and an **interactive 3D preview pane** (Alt+P: drag to rotate, wheel to zoom, double-click to reset, E to show or hide edges).
+and an **interactive 3D preview pane** (Alt+P: drag to rotate, wheel to zoom, double-click to reset, E to show or hide edges;
+optional CAD navigation, N: right-drag moves, the wheel zooms toward the cursor).
 STEP is read by Open CASCADE 7.7.2; X_T / X_B by an own reader written from the public Parasolid XT Format
 Reference (no Parasolid or SolidWorks needed). Both run in a separate, time-limited process, so Explorer never hangs.
 Download the setup from [Releases](../../releases/latest). The build steps are described above:

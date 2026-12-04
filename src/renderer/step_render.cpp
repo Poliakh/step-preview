@@ -4,8 +4,12 @@
 //   stepthumb-render <input.step | -> <output.tga | -> [size]
 //     "-" as input  : STEP data is read from stdin
 //     "-" as output : 32-bit TGA (BGRA, top-left origin) is written to stdout
-//     "--mesh" as output : no picture; a triangle mesh is written to stdout for
-//                       the 3D preview (built as step-mesh.exe, see CMakeLists.txt):
+//     "--view <hwnd>" as output : no picture; the model is shown in an interactive
+//                       OpenGL window created as a child of <hwnd> (the preview pane;
+//                       step-mesh.exe only, see src/renderer/mesh_view.cpp). "ready" is
+//                       written to stdout once it is on screen.
+//     "--mesh" as output : no picture; a triangle mesh is written to stdout
+//                       (built as step-mesh.exe, see CMakeLists.txt):
 //                       uint32 header {'SMP1', vertexCount, indexCount, yUp},
 //                       then vertexCount x 6 floats (position, normal),
 //                       then indexCount uint32 indices (3 per triangle),
@@ -59,6 +63,9 @@
 
 #include "../xt/xt_build.h"
 #include "../xt/xt_reader.h"
+#ifdef WITH_VIEW
+#include "mesh_view.h"
+#endif
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -132,10 +139,15 @@ bool readXt(const std::string& in, std::string& data, TopoDS_Shape& shape) {
   }
   xt::File file;
   std::string err;
-  if (!xt::read(data, xt::schemaDirs(exeDir()), file, err)) {
-    std::fprintf(stderr, "X_T: %s\n", err.c_str());
-    return false;
+  // Parsing is cheap and deterministic, so a failure is tried twice more: on some PCs large
+  // memory copies are now and then corrupted, which shows up as a random parse error.
+  bool parsed = false;
+  for (int attempt = 0; attempt < 3 && !parsed; ++attempt) {
+    if (attempt) file = xt::File();
+    parsed = xt::read(data, xt::schemaDirs(exeDir()), file, err);
+    if (!parsed) std::fprintf(stderr, "X_T: %s\n", err.c_str());
   }
+  if (!parsed) return false;
   data.clear();
   data.shrink_to_fit();
   xt::BuildStats stats;
@@ -516,8 +528,8 @@ bool writeAll(int fd, const std::string& s) {
   return true;
 }
 
-// Writes the mesh in the "SMP1" format read by the preview DLL; returns the exit code.
-int writeMesh(int fd, const Mesh& mesh, bool yUp) {
+// Packs the mesh in the "SMP1" format (read by the 3D view); returns 0 or an exit code.
+int packMesh(const Mesh& mesh, bool yUp, std::string& blob) {
   // Local, versioned protocol consumed by the preview DLL. Fixed-width header,
   // interleaved position/normal float triples, then uint32 triangle indices.
   // header[3]: bit 0 = Y-up, bit 1 = an edge block follows the indices:
@@ -526,39 +538,44 @@ int writeMesh(int fd, const Mesh& mesh, bool yUp) {
   // count P, L uint32 polyline lengths (each >= 2, summing to P), P float triples.
   if (mesh.verts.empty() || mesh.verts.size() > 2000000 || mesh.tris.size() > 12000000)
     return 7;
+  auto put = [](std::vector<float>& out, const V3& p) {
+    out.push_back((float)p.x);
+    out.push_back((float)p.y);
+    out.push_back((float)p.z);
+  };
   std::vector<float> edgePts;
   for (const auto& line : mesh.edges)
-    for (size_t k = 1; k < line.size(); ++k)
-      for (const V3* p : {&line[k - 1], &line[k]})
-        edgePts.insert(edgePts.end(), {(float)p->x, (float)p->y, (float)p->z});
+    for (size_t k = 1; k < line.size(); ++k) {
+      put(edgePts, line[k - 1]);
+      put(edgePts, line[k]);
+    }
   if (edgePts.size() / 3 > 4000000) edgePts.clear();  // too many to be useful: send none
   std::vector<uint32_t> tanLens;
   std::vector<float> tanPts;
   for (const auto& line : mesh.tangentEdges) {
     tanLens.push_back((uint32_t)line.size());
-    for (const V3& p : line) tanPts.insert(tanPts.end(), {(float)p.x, (float)p.y, (float)p.z});
+    for (const V3& p : line) put(tanPts, p);
   }
   if (tanPts.size() / 3 > 4000000) { tanLens.clear(); tanPts.clear(); }
   const uint32_t flags = (yUp ? 1u : 0u) | 2u | 4u;
   uint32_t header[] = {0x31504D53, (uint32_t)mesh.verts.size(), (uint32_t)mesh.tris.size(), flags};
-  if (!writeAll(fd, std::string((char*)header, sizeof(header)))) return 6;
-  std::string packed;
-  packed.reserve(mesh.verts.size() * 24);
+  blob.append((const char*)header, sizeof(header));
+  std::string& packed = blob;
+  packed.reserve(packed.size() + mesh.verts.size() * 24 + mesh.tris.size() * 4 + edgePts.size() * 4 + tanPts.size() * 4 + 64);
   for (const auto& vertex : mesh.verts) {
     float v[] = {(float)vertex.p.x, (float)vertex.p.y, (float)vertex.p.z,
                  (float)vertex.n.x, (float)vertex.n.y, (float)vertex.n.z};
     packed.append((char*)v, sizeof(v));
   }
-  if (!writeAll(fd, packed)) return 6;
   static_assert(sizeof(int) == 4);
-  if (!writeAll(fd, std::string((char*)mesh.tris.data(), mesh.tris.size()*4))) return 6;
+  blob.append((const char*)mesh.tris.data(), mesh.tris.size() * 4);
   const uint32_t nEdgePts = (uint32_t)(edgePts.size() / 3);
-  if (!writeAll(fd, std::string((const char*)&nEdgePts, 4))) return 6;
-  if (nEdgePts && !writeAll(fd, std::string((const char*)edgePts.data(), edgePts.size() * 4))) return 6;
+  blob.append((const char*)&nEdgePts, 4);
+  blob.append((const char*)edgePts.data(), edgePts.size() * 4);
   const uint32_t tanHead[] = {(uint32_t)tanLens.size(), (uint32_t)(tanPts.size() / 3)};
-  if (!writeAll(fd, std::string((const char*)tanHead, sizeof(tanHead)))) return 6;
-  if (!tanLens.empty() && !writeAll(fd, std::string((const char*)tanLens.data(), tanLens.size() * 4))) return 6;
-  if (!tanPts.empty() && !writeAll(fd, std::string((const char*)tanPts.data(), tanPts.size() * 4))) return 6;
+  blob.append((const char*)tanHead, sizeof(tanHead));
+  blob.append((const char*)tanLens.data(), tanLens.size() * 4);
+  blob.append((const char*)tanPts.data(), tanPts.size() * 4);
   return 0;
 }
 
@@ -570,8 +587,15 @@ int main(int argc, char** argv) {
     return 2;
   }
   std::string in = argv[1], out = argv[2];
-  const bool meshOutput = out == "--mesh";
+  const bool viewOutput = out == "--view";
+  const bool meshOutput = out == "--mesh" || viewOutput;
   if (meshOutput) g_xtSeconds = 45;
+#ifdef WITH_VIEW
+  const unsigned long long viewParent = viewOutput && argc > 3 ? std::strtoull(argv[3], nullptr, 10) : 0;
+  if (viewOutput && !viewParent) return 2;
+#else
+  if (viewOutput) return 2;
+#endif
   int size = argc > 3 ? std::atoi(argv[3]) : 256;
   size = std::max(16, std::min(1024, size));
 
@@ -610,7 +634,16 @@ int main(int argc, char** argv) {
     Mesh mesh;
     buildMesh(shape, mesh);
     lap("mesh");
-    if (meshOutput) return writeMesh(outFd, mesh, yUp);
+    if (meshOutput) {
+      std::string blob;
+      if (int rc = packMesh(mesh, yUp, blob)) return rc;
+      shape.Nullify();
+      mesh = Mesh();  // free memory before showing the model
+#ifdef WITH_VIEW
+      if (viewOutput) return runView(viewParent, blob, outFd);
+#endif
+      return writeAll(outFd, blob) ? 0 : 6;
+    }
     std::vector<unsigned char> bgra;
     if (!render(mesh, yUp, size, bgra)) { std::fprintf(stderr, "nothing to render\n"); return 4; }
     lap("render");

@@ -3,6 +3,35 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [2.3.0] — 2026-12-04
+
+The 3D preview no longer takes the preview host down with it, and optional CAD-style navigation.
+
+### Added
+- CAD navigation, off by default: the right mouse button moves the model and the wheel zooms toward
+  the point under the cursor. Turn it on or off with `N` in the preview pane or with the installer
+  component "CAD-style navigation"; it is stored per user in
+  `HKCU\Software\AppDataLow\A3D STEP Preview`, value `CadNavigation`.
+- `preview-stress.exe` (developer tool): drives the registered preview handler in the real preview
+  host the way File Explorer does (same object reused, resizes, mouse, keys, `--paintstorm`), at low
+  integrity with `--low`, and counts host crashes.
+
+### Changed
+- The 3D view runs in `step-mesh.exe` (`--view <window>`), in a child window of the preview pane,
+  instead of inside `prevhost.exe`. The preview DLL no longer uses OpenGL. A crash in the graphics
+  driver now ends only `step-mesh.exe`; the preview host, File Explorer and the previews of other
+  file types keep running.
+- Dash-dot tangent edges are cut into plain line segments instead of using `glLineStipple`.
+
+### Fixed
+- File Explorer's preview host (`prevhost.exe`) crashed inside the NVIDIA OpenGL driver
+  (`nvoglv64.dll`) a few seconds after a model was shown.
+- On a PC where large memory copies are now and then corrupted (seen here: non-temporal stores
+  lost, the same fault that crashed the graphics driver and the compiler), a file sometimes failed to
+  load with "Cannot read this model file". `step-mesh.exe` now parses an X_T file up to three times,
+  and the preview DLL runs `step-mesh.exe` again (up to three runs) after a failed read or a crash,
+  also after the model was already shown.
+
 ## [2.2.0] — 2026-12-04
 
 Edges in the 3D preview (tangent joins dash-dot), a dark grey model, and a fix for an empty preview pane after an update.

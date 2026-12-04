@@ -14,7 +14,7 @@ Unicode true
 !include "Sections.nsh"
 
 !ifndef VERSION
-  !define VERSION "2.2.0"
+  !define VERSION "2.3.0"
 !endif
 !define PAYLOAD "payload"
 
@@ -33,6 +33,9 @@ Unicode true
 !define PREV_IID     "{8895B1C6-B41F-4C1C-A562-0D564250836F}"
 !define PREV_NAME    "A3D STEP 3D Preview"
 !define PREVHOST_APPID "{6D2B5079-2F0B-48DD-AB7F-97CEC514D30B}"
+; Per-user viewer settings. AppDataLow, because the viewer runs at low integrity and the
+; N key in the preview pane writes the same value.
+!define VIEW_KEY     "Software\AppDataLow\A3D STEP Preview"
 
 ; Old stand-alone A3D STEP Thumbnails installer
 !define OLD_THUMB_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\A3DStepThumbnails"
@@ -92,6 +95,12 @@ LangString SEC_XT      ${LANG_ENGLISH}   "Parasolid X_T / X_B files"
 LangString DESC_XT     ${LANG_RUSSIAN}   "Миниатюры и 3D-просмотр ещё и для .x_t, .x_b, .xmt_txt, .xmt_bin."
 LangString DESC_XT     ${LANG_UKRAINIAN} "Мініатюри та 3D-перегляд також для .x_t, .x_b, .xmt_txt, .xmt_bin."
 LangString DESC_XT     ${LANG_ENGLISH}   "Thumbnails and 3D preview for .x_t, .x_b, .xmt_txt, .xmt_bin as well."
+LangString SEC_NAV     ${LANG_RUSSIAN}   "Навигация как в CAD"
+LangString SEC_NAV     ${LANG_UKRAINIAN} "Навігація як у CAD"
+LangString SEC_NAV     ${LANG_ENGLISH}   "CAD-style navigation"
+LangString DESC_NAV    ${LANG_RUSSIAN}   "В 3D-просмотре: правая кнопка двигает деталь, колесо приближает к точке под курсором. Переключается и клавишей N."
+LangString DESC_NAV    ${LANG_UKRAINIAN} "У 3D-перегляді: права кнопка зсуває деталь, коліщатко наближає до точки під курсором. Перемикається і клавішею N."
+LangString DESC_NAV    ${LANG_ENGLISH}   "In the 3D preview: right-drag moves the part, the wheel zooms toward the cursor. The N key toggles it too."
 LangString NEED_X64    ${LANG_RUSSIAN}   "Для ${APPNAME} нужна 64-битная Windows."
 LangString NEED_X64    ${LANG_UKRAINIAN} "Для ${APPNAME} потрібна 64-бітна Windows."
 LangString NEED_X64    ${LANG_ENGLISH}   "${APPNAME} requires 64-bit Windows."
@@ -118,6 +127,7 @@ Function .onInit
     Abort
   ${EndIf}
   SetRegView 64
+  Call InitNav
 FunctionEnd
 
 Function un.onInit
@@ -328,6 +338,19 @@ Section "$(SEC_XT)" SecXt
   WriteRegDWORD HKLM "${APP_KEY}" "Parasolid" 1
 SectionEnd
 
+Section /o "$(SEC_NAV)" SecNav
+SectionEnd
+
+; The CAD navigation box shows the current setting (off unless turned on before).
+Function InitNav
+  ReadRegDWORD $0 HKCU "${VIEW_KEY}" "CadNavigation"
+  ${If} $0 == 1
+    !insertmacro SelectSection ${SecNav}
+  ${Else}
+    !insertmacro UnselectSection ${SecNav}
+  ${EndIf}
+FunctionEnd
+
 ; Re-running the installer without the X_T component takes its registration away.
 Section "-XtOff"
   SetRegView 64
@@ -340,6 +363,11 @@ SectionEnd
 
 Section "-Finish"
   SetRegView 64
+  ${If} ${SectionIsSelected} ${SecNav}
+    WriteRegDWORD HKCU "${VIEW_KEY}" "CadNavigation" 1
+  ${Else}
+    WriteRegDWORD HKCU "${VIEW_KEY}" "CadNavigation" 0
+  ${EndIf}
   ; Files that were in use were renamed and new copies are already in place,
   ; so the leftovers can wait for the next reboot without asking for one now.
   SetRebootFlag false
@@ -354,6 +382,7 @@ SectionEnd
   !insertmacro MUI_DESCRIPTION_TEXT ${SecThumb} "$(DESC_THUMB)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SecPrev}  "$(DESC_PREV)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SecXt}    "$(DESC_XT)"
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecNav}   "$(DESC_NAV)"
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 ; ---------------------------------------------------------------------------
@@ -402,6 +431,7 @@ Section "Uninstall"
   DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Approved" "${PREV_CLSID}"
   DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\PreviewHandlers" "${PREV_CLSID}"
   DeleteRegKey HKLM "${APP_KEY}"
+  DeleteRegKey HKCU "${VIEW_KEY}"
   DeleteRegKey /ifempty HKLM "Software\A3D"
   DeleteRegKey HKLM "${UNINST_KEY}"
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'

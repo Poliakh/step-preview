@@ -28,18 +28,20 @@ static LRESULT CALLBACK proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
  if(msg==WM_DESTROY){PostQuitMessage(0);return 0;}
  if(msg==WM_TIMER && selftest){
   if(++ticks>600){finish(hwnd,"FAIL: model did not load within 60 seconds",1);return 0;}
-  HWND child=GetWindow(hwnd,GW_CHILD);if(!child)return 0;
+  HWND host=GetWindow(hwnd,GW_CHILD);if(!host)return 0;
   if(cancelTest){preview->Unload();finish(hwnd,"PASS: unload during conversion returned successfully.\n",0);return 0;}
-  if(expectError){wchar_t status[128];GetWindowTextW(child,status,128);if(std::wstring(status)==L"Preview error"){finish(hwnd,"PASS: malformed file rejected without crashing host.\n",0);}return 0;}
+  if(expectError){wchar_t status[128];GetWindowTextW(host,status,128);if(std::wstring(status)==L"Preview error"){finish(hwnd,"PASS: malformed file rejected without crashing host.\n",0);}return 0;}
   // A remote preview window presents through another process and the compositor.
   // Let its final frame settle after a burst of synthetic mouse/key events.
   static int previousStage=-1,settleTicks=0;
   if(previousStage!=stage){previousStage=stage;settleTicks=0;}
   if(stage>0 && ++settleTicks<5)return 0;
+  // The model is drawn by step-mesh.exe in its own child window of the preview window.
+  HWND child=FindWindowExW(host,nullptr,L"A3DModelView",nullptr);if(!child)return 0;
   std::vector<unsigned char> pixels;UpdateWindow(child);
   if(stage==0){
    if(!save(child,output+L"\\initial.bmp",pixels))return 0;
-   size_t colored=0;for(size_t i=0;i+3<pixels.size();i+=4)if(pixels[i]>pixels[i+2]+15 && pixels[i+2]<210)++colored;
+   size_t colored=0;for(size_t i=0;i+3<pixels.size();i+=4)if(pixels[i]<200 && pixels[i+1]<200 && pixels[i+2]<200)++colored;
    if(colored<1000)return 0;before=pixels;
    SendMessage(child,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(200,200));SendMessage(child,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(300,240));SendMessage(child,WM_LBUTTONUP,0,MAKELPARAM(300,240));stage=1;
   }else if(stage==1){
@@ -60,10 +62,19 @@ static LRESULT CALLBACK proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
    save(child,output+L"\\tilt-200.bmp",pixels);size_t changed=0;for(size_t i=0;i<pixels.size();++i)if(pixels[i]!=before[i])++changed;
    if(changed<1000){finish(hwnd,"FAIL: rotation stops beyond the old tilt limit",5);return 0;}
    SendMessage(child,WM_KEYDOWN,VK_HOME,0);for(int i=0;i<36;++i)SendMessage(child,WM_KEYDOWN,VK_RIGHT,0);stage=6;
-  }else{
+  }else if(stage==6){
    save(child,output+L"\\full-turn.bmp",pixels);std::ifstream f(output+L"\\initial.bmp",std::ios::binary);f.seekg(sizeof(BITMAPFILEHEADER)+sizeof(BITMAPINFOHEADER));std::vector<unsigned char> initial((std::istreambuf_iterator<char>(f)),{});size_t changed=0;for(size_t i=0;i<pixels.size();++i)if(pixels[i]!=initial[i])++changed;
    if(changed>1000){finish(hwnd,"FAIL: full turn does not return to original view",6);return 0;}
-   finish(hwnd,"PASS: model loading, rotation, wheel zoom, reset, unrestricted tilt and full 360-degree turn.\n",0);
+   before=pixels;
+   SendMessage(child,WM_RBUTTONDOWN,MK_RBUTTON,MAKELPARAM(200,200));SendMessage(child,WM_MOUSEMOVE,MK_RBUTTON,MAKELPARAM(260,230));SendMessage(child,WM_RBUTTONUP,0,MAKELPARAM(260,230));stage=7;
+  }else{
+   // Right-drag moves the model only with CAD navigation turned on.
+   DWORD cad=0,size=sizeof(cad);RegGetValueW(HKEY_CURRENT_USER,L"Software\\AppDataLow\\A3D STEP Preview",L"CadNavigation",RRF_RT_REG_DWORD,nullptr,&cad,&size);
+   save(child,output+L"\\right-drag.bmp",pixels);size_t changed=0;for(size_t i=0;i<pixels.size();++i)if(pixels[i]!=before[i])++changed;
+   if(cad && changed<1000){finish(hwnd,"FAIL: right-drag did not move the model with CAD navigation on",7);return 0;}
+   if(!cad && changed>1000){finish(hwnd,"FAIL: right-drag changed the view with CAD navigation off",7);return 0;}
+   finish(hwnd,cad?"PASS: model loading, rotation, wheel zoom, reset, unrestricted tilt, full 360-degree turn and right-drag move (CAD navigation on).\n"
+                  :"PASS: model loading, rotation, wheel zoom, reset, unrestricted tilt and full 360-degree turn; right-drag ignored (CAD navigation off).\n",0);
   }return 0;
  }
  return DefWindowProcW(hwnd,msg,wp,lp);
