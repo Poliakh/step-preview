@@ -4,11 +4,13 @@
 // step-mesh.exe with that window's handle. This file shows the model in a child window of
 // it: mouse drag turns the model (quaternion orbit, no tilt limit), the wheel zooms,
 // double-click or Home resets the view, arrow keys rotate in steps, E shows or hides the
-// edges. With CAD navigation on (N key, or the installer option; stored per user in
+// edges. With CAD navigation on (the default; N key, or the installer option; stored per user in
 // HKCU\Software\AppDataLow\A3D STEP Preview, value CadNavigation) the right button
 // moves the model and the wheel zooms toward the point under the cursor. With rotation about
-// the cursor on (P key, or the installer option; value OrbitAtCursor) a drag turns the model
-// about the point of it under the cursor instead of about its centre.
+// the cursor on (the default; P key, or the installer option; value OrbitAtCursor) a drag turns
+// the model about the point of it under the cursor instead of about its centre. A gear in the
+// top right corner opens a menu with the same two options (left button only: the right button
+// keeps moving the model).
 // Sharp edges and boundaries are solid lines; tangent joins are dash-dot, cut into plain
 // line segments here rather than with glLineStipple (a stippled line strip was followed by
 // crashes inside a graphics driver).
@@ -39,11 +41,17 @@ namespace {
 // preview host and may write only there.
 const wchar_t kSettingsKey[] = L"Software\\AppDataLow\\A3D STEP Preview";
 
-bool readSetting(const wchar_t* name) {
+// A setting the user (or the installer) never stored takes its default.
+bool readSetting(const wchar_t* name, bool byDefault) {
   DWORD value = 0, size = sizeof(value);
-  return RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, name, RRF_RT_REG_DWORD, nullptr, &value, &size) == ERROR_SUCCESS &&
-         value != 0;
+  if (RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, name, RRF_RT_REG_DWORD, nullptr, &value, &size) != ERROR_SUCCESS)
+    return byDefault;
+  return value != 0;
 }
+
+// Set by the installer (2.4.2 and later) and by any change made in the view: from then on a
+// stored 0 is the user's choice and later installers keep it (see installer.nsi, InitNav).
+const wchar_t kDefaultsMark[] = L"NavDefaultOn";
 
 void writeSetting(const wchar_t* name, bool on) {
   HKEY key = nullptr;
@@ -175,6 +183,18 @@ bool parse(const std::string& blob, Model& m) {
 }
 
 // ---- The window.
+// Menu texts in the language of the Windows user interface.
+struct MenuText { const wchar_t* cad; const wchar_t* orbit; };
+MenuText menuText() {
+  switch (PRIMARYLANGID(GetUserDefaultUILanguage())) {
+    case LANG_RUSSIAN: return {L"\u041D\u0430\u0432\u0438\u0433\u0430\u0446\u0438\u044F \u043A\u0430\u043A \u0432 CAD\tN",
+                               L"\u0412\u0440\u0430\u0449\u0435\u043D\u0438\u0435 \u0432\u043E\u043A\u0440\u0443\u0433 \u043A\u0443\u0440\u0441\u043E\u0440\u0430\tP"};
+    case LANG_UKRAINIAN: return {L"\u041D\u0430\u0432\u0456\u0433\u0430\u0446\u0456\u044F \u044F\u043A \u0443 CAD\tN",
+                                 L"\u041E\u0431\u0435\u0440\u0442\u0430\u043D\u043D\u044F \u043D\u0430\u0432\u043A\u043E\u043B\u043E \u043A\u0443\u0440\u0441\u043E\u0440\u0430\tP"};
+    default: return {L"CAD-style navigation\tN", L"Rotate about the cursor\tP"};
+  }
+}
+
 struct View {
   HWND parent = nullptr, hwnd = nullptr; HDC dc = nullptr; HGLRC gl = nullptr;
   Model model; bool dragging = false, panning = false, showEdges = true, cad = false, orbitAtCursor = false; POINT last{};
@@ -218,6 +238,21 @@ struct View {
     centerX -= dx * 2 * ex / std::max(1L, r.right);
     centerY += dy * 2 * ey / std::max(1L, r.bottom);
   }
+  void setCad(bool on) { cad = on; writeSetting(L"CadNavigation", on); writeSetting(kDefaultsMark, true); }
+  void setOrbit(bool on) { orbitAtCursor = on; writeSetting(L"OrbitAtCursor", on); writeSetting(kDefaultsMark, true); }
+  // The settings gear in the top right corner, in client pixels (scaled with the DPI).
+  RECT gearRect() const {
+    RECT r; GetClientRect(hwnd, &r);
+    UINT dpi = 96;
+    using GetDpi = UINT(WINAPI*)(HWND);
+    static auto getDpi = (GetDpi)GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow");
+    if (getDpi) dpi = std::max(96u, getDpi(hwnd));
+    int size = MulDiv(22, dpi, 96), margin = MulDiv(6, dpi, 96);
+    return {r.right - margin - size, margin, r.right - margin, margin + size};
+  }
+  bool overGear(POINT client) const { RECT g = gearRect(); return PtInRect(&g, client) != FALSE; }
+  void drawGear(HDC hdc) const;
+  void showMenu();
   void setupMatrices(int width, int height);
   void drawFaces();
   bool pick(POINT client, double out[3]);
@@ -340,7 +375,8 @@ void View::paint() {
   captureFrame(width, height);
   SwapBuffers(dc);
   wglMakeCurrent(nullptr, nullptr);
-  RECT hint{8, 8, width - 8, 32};
+  RECT gear = gearRect();
+  RECT hint{8, 8, std::max(8L, gear.left - 8), 32};
   SetBkMode(ps.hdc, TRANSPARENT); SetTextColor(ps.hdc, RGB(45, 55, 70));
   std::wstring text = orbitAtCursor ? L"Drag: rotate about cursor" : L"Drag: rotate";
   text += cad ? L"  |  Right-drag: move  |  Wheel: zoom to cursor" : L"  |  Wheel: zoom";
@@ -348,7 +384,46 @@ void View::paint() {
   text += cad ? L"  |  N: CAD navigation on" : L"  |  N: CAD navigation off";
   text += orbitAtCursor ? L"  |  P: pivot at cursor on" : L"  |  P: pivot at cursor off";
   DrawTextW(ps.hdc, text.c_str(), -1, &hint, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+  drawGear(ps.hdc);
   EndPaint(hwnd, &ps);
+}
+
+// A flat gear: teeth around a ring with a hole, in the colour of the hint text.
+void View::drawGear(HDC hdc) const {
+  RECT g = gearRect();
+  double cx = (g.left + g.right) / 2.0, cy = (g.top + g.bottom) / 2.0, outer = (g.right - g.left) / 2.0;
+  double inner = outer * 0.72, hole = outer * 0.30;
+  POINT pts[8 * 4];
+  for (int i = 0; i < 8; ++i)  // each tooth: two points at the root, two on the tip
+    for (int k = 0; k < 4; ++k) {
+      static const double at[] = {-0.36, -0.20, 0.20, 0.36};
+      double a = (i + 0.5 + at[k]) * 2 * 3.14159265358979323846 / 8, rr = (k == 1 || k == 2) ? outer : inner;
+      pts[i * 4 + k] = {(LONG)std::lround(cx + rr * std::cos(a)), (LONG)std::lround(cy + rr * std::sin(a))};
+    }
+  HBRUSH brush = CreateSolidBrush(RGB(70, 80, 95)), back = CreateSolidBrush(RGB(242, 245, 250));
+  HGDIOBJ oldBrush = SelectObject(hdc, brush), oldPen = SelectObject(hdc, GetStockObject(NULL_PEN));
+  Polygon(hdc, pts, 32);
+  SelectObject(hdc, back);
+  Ellipse(hdc, (int)std::lround(cx - hole), (int)std::lround(cy - hole), (int)std::lround(cx + hole) + 1, (int)std::lround(cy + hole) + 1);
+  SelectObject(hdc, oldBrush); SelectObject(hdc, oldPen);
+  DeleteObject(brush); DeleteObject(back);
+}
+
+// The settings menu under the gear. The choices are stored as the N and P keys store them.
+void View::showMenu() {
+  MenuText t = menuText();
+  HMENU menu = CreatePopupMenu();
+  AppendMenuW(menu, MF_STRING | (cad ? MF_CHECKED : 0), 1, t.cad);
+  AppendMenuW(menu, MF_STRING | (orbitAtCursor ? MF_CHECKED : 0), 2, t.orbit);
+  RECT g = gearRect();
+  POINT at{g.right, g.bottom};
+  ClientToScreen(hwnd, &at);
+  int choice = (int)TrackPopupMenu(menu, TPM_RIGHTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_LEFTBUTTON | TPM_NONOTIFY,
+                                   at.x, at.y, 0, hwnd, nullptr);
+  DestroyMenu(menu);
+  if (choice == 1) setCad(!cad);
+  else if (choice == 2) setOrbit(!orbitAtCursor);
+  InvalidateRect(hwnd, nullptr, FALSE);
 }
 
 LRESULT CALLBACK viewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -360,7 +435,15 @@ LRESULT CALLBACK viewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_SIZE: InvalidateRect(hwnd, nullptr, FALSE); return 0;
     case WM_PAINT: v->paint(); return 0;
     case WM_MOUSEACTIVATE: return MA_ACTIVATE;
+    case WM_SETCURSOR:
+      if (LOWORD(lp) == HTCLIENT && !v->dragging && !v->panning) {
+        POINT p; GetCursorPos(&p); ScreenToClient(hwnd, &p);
+        SetCursor(LoadCursor(nullptr, v->overGear(p) ? IDC_HAND : IDC_ARROW));
+        return TRUE;
+      }
+      break;
     case WM_LBUTTONDOWN:
+      if (v->overGear({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)})) { SetFocus(hwnd); v->showMenu(); return 0; }
       v->dragging = true; v->last = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
       // Over empty space the model turns about its centre, as without the option.
       v->hasPivot = v->orbitAtCursor && v->pick(v->last, v->pivot);
@@ -391,14 +474,16 @@ LRESULT CALLBACK viewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MOUSEWHEEL:
       v->zoomAt(std::pow(1.15, GET_WHEEL_DELTA_WPARAM(wp) / 120.0), {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});
       InvalidateRect(hwnd, nullptr, FALSE); return 0;
-    case WM_LBUTTONDBLCLK: v->reset(); return 0;
+    case WM_LBUTTONDBLCLK:
+      if (v->overGear({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)})) { v->showMenu(); return 0; }  // a quick second click
+      v->reset(); return 0;
     case WM_KEYDOWN:
       if (wp == VK_HOME || wp == 'R') v->reset();
       else if (wp == VK_LEFT) v->rotate(-10, 0); else if (wp == VK_RIGHT) v->rotate(10, 0);
       else if (wp == VK_UP) v->rotate(0, -10); else if (wp == VK_DOWN) v->rotate(0, 10);
       else if (wp == 'E') v->showEdges = !v->showEdges;
-      else if (wp == 'N') { v->cad = !v->cad; writeSetting(L"CadNavigation", v->cad); }
-      else if (wp == 'P') { v->orbitAtCursor = !v->orbitAtCursor; writeSetting(L"OrbitAtCursor", v->orbitAtCursor); }
+      else if (wp == 'N') v->setCad(!v->cad);
+      else if (wp == 'P') v->setOrbit(!v->orbitAtCursor);
       else return DefWindowProcW(hwnd, msg, wp, lp);
       InvalidateRect(hwnd, nullptr, FALSE); return 0;
     case WM_TIMER:  // the preview window went away without telling us
@@ -416,8 +501,8 @@ int runView(unsigned long long parentValue, const std::string& blob, int statusF
   view.parent = (HWND)(uintptr_t)parentValue;
   if (!IsWindow(view.parent)) return 0;
   if (!parse(blob, view.model)) return 8;
-  view.cad = readSetting(L"CadNavigation");
-  view.orbitAtCursor = readSetting(L"OrbitAtCursor");
+  view.cad = readSetting(L"CadNavigation", true);  // both on by default since 2.4.2
+  view.orbitAtCursor = readSetting(L"OrbitAtCursor", true);
   // Same DPI handling as the window we live in.
   using SetCtx = DPI_AWARENESS_CONTEXT(WINAPI*)(DPI_AWARENESS_CONTEXT);
   using GetCtx = DPI_AWARENESS_CONTEXT(WINAPI*)(HWND);
@@ -429,7 +514,7 @@ int runView(unsigned long long parentValue, const std::string& blob, int statusF
 
   WNDCLASSW wc{};
   wc.style = CS_OWNDC | CS_DBLCLKS; wc.lpfnWndProc = viewProc; wc.hInstance = GetModuleHandleW(nullptr);
-  wc.lpszClassName = L"A3DModelView"; wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+  wc.lpszClassName = L"A3DModelView"; wc.hCursor = nullptr;  // set in WM_SETCURSOR (a hand over the gear)
   RegisterClassW(&wc);
   RECT r{}; GetClientRect(view.parent, &r);
   view.hwnd = CreateWindowExW(0, wc.lpszClassName, L"3D model", WS_CHILD | WS_CLIPSIBLINGS | WS_TABSTOP, 0, 0,

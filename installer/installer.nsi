@@ -14,7 +14,7 @@ Unicode true
 !include "Sections.nsh"
 
 !ifndef VERSION
-  !define VERSION "2.4.1"
+  !define VERSION "2.4.2"
 !endif
 !define PAYLOAD "payload"
 
@@ -98,15 +98,15 @@ LangString DESC_XT     ${LANG_ENGLISH}   "Thumbnails and 3D preview for .x_t, .x
 LangString SEC_NAV     ${LANG_RUSSIAN}   "Навигация как в CAD"
 LangString SEC_NAV     ${LANG_UKRAINIAN} "Навігація як у CAD"
 LangString SEC_NAV     ${LANG_ENGLISH}   "CAD-style navigation"
-LangString DESC_NAV    ${LANG_RUSSIAN}   "В 3D-просмотре: правая кнопка двигает деталь, колесо приближает к точке под курсором. Переключается и клавишей N."
-LangString DESC_NAV    ${LANG_UKRAINIAN} "У 3D-перегляді: права кнопка зсуває деталь, коліщатко наближає до точки під курсором. Перемикається і клавішею N."
-LangString DESC_NAV    ${LANG_ENGLISH}   "In the 3D preview: right-drag moves the part, the wheel zooms toward the cursor. The N key toggles it too."
+LangString DESC_NAV    ${LANG_RUSSIAN}   "В 3D-просмотре: правая кнопка двигает деталь, колесо приближает к точке под курсором. Переключается и клавишей N или в меню значка-шестерёнки."
+LangString DESC_NAV    ${LANG_UKRAINIAN} "У 3D-перегляді: права кнопка зсуває деталь, коліщатко наближає до точки під курсором. Перемикається і клавішею N або в меню значка-шестірні."
+LangString DESC_NAV    ${LANG_ENGLISH}   "In the 3D preview: right-drag moves the part, the wheel zooms toward the cursor. The N key or the gear menu toggles it too."
 LangString SEC_ORBIT   ${LANG_RUSSIAN}   "Вращение вокруг точки под курсором"
 LangString SEC_ORBIT   ${LANG_UKRAINIAN} "Обертання навколо точки під курсором"
 LangString SEC_ORBIT   ${LANG_ENGLISH}   "Rotate about the point under the cursor"
-LangString DESC_ORBIT  ${LANG_RUSSIAN}   "В 3D-просмотре деталь вращается вокруг точки, на которой нажата кнопка мыши, а не вокруг своего центра. Переключается и клавишей P."
-LangString DESC_ORBIT  ${LANG_UKRAINIAN} "У 3D-перегляді деталь обертається навколо точки, на якій натиснуто кнопку миші, а не навколо свого центру. Перемикається і клавішею P."
-LangString DESC_ORBIT  ${LANG_ENGLISH}   "In the 3D preview the part turns about the point where the mouse button was pressed, not about its centre. The P key toggles it too."
+LangString DESC_ORBIT  ${LANG_RUSSIAN}   "В 3D-просмотре деталь вращается вокруг точки, на которой нажата кнопка мыши, а не вокруг своего центра. Переключается и клавишей P или в меню значка-шестерёнки."
+LangString DESC_ORBIT  ${LANG_UKRAINIAN} "У 3D-перегляді деталь обертається навколо точки, на якій натиснуто кнопку миші, а не навколо свого центру. Перемикається і клавішею P або в меню значка-шестірні."
+LangString DESC_ORBIT  ${LANG_ENGLISH}   "In the 3D preview the part turns about the point where the mouse button was pressed, not about its centre. The P key or the gear menu toggles it too."
 LangString NEED_X64    ${LANG_RUSSIAN}   "Для ${APPNAME} нужна 64-битная Windows."
 LangString NEED_X64    ${LANG_UKRAINIAN} "Для ${APPNAME} потрібна 64-бітна Windows."
 LangString NEED_X64    ${LANG_ENGLISH}   "${APPNAME} requires 64-bit Windows."
@@ -344,25 +344,33 @@ Section "$(SEC_XT)" SecXt
   WriteRegDWORD HKLM "${APP_KEY}" "Parasolid" 1
 SectionEnd
 
-Section /o "$(SEC_NAV)" SecNav
+Section "$(SEC_NAV)" SecNav
 SectionEnd
 
-Section /o "$(SEC_ORBIT)" SecOrbit
+Section "$(SEC_ORBIT)" SecOrbit
 SectionEnd
 
-; The view option boxes show the current settings (off unless turned on before).
+; The view option boxes show the current settings.
+; CAD navigation and rotation about the cursor are on unless the user turned them off. Up to
+; 2.4.1 both were off by default and every install, the silent one too, stored 0 even if nobody
+; chose that, so a 0 written before the NavDefaultOn mark (set by 2.4.2 and later installers and
+; by any change made in the 3D view) is not taken as a choice: such an update turns both on once.
+; A 0 stored after that mark is kept.
 Function InitNav
   ReadRegDWORD $0 HKCU "${VIEW_KEY}" "CadNavigation"
-  ${If} $0 == 1
-    !insertmacro SelectSection ${SecNav}
-  ${Else}
+  ReadRegDWORD $1 HKCU "${VIEW_KEY}" "NavDefaultOn"
+  ${If} $1 == 1
+  ${AndIf} $0 == 0
     !insertmacro UnselectSection ${SecNav}
+  ${Else}
+    !insertmacro SelectSection ${SecNav}
   ${EndIf}
   ReadRegDWORD $0 HKCU "${VIEW_KEY}" "OrbitAtCursor"
-  ${If} $0 == 1
-    !insertmacro SelectSection ${SecOrbit}
-  ${Else}
+  ${If} $1 == 1
+  ${AndIf} $0 == 0
     !insertmacro UnselectSection ${SecOrbit}
+  ${Else}
+    !insertmacro SelectSection ${SecOrbit}
   ${EndIf}
 FunctionEnd
 
@@ -383,6 +391,7 @@ Section "-Finish"
   ${Else}
     WriteRegDWORD HKCU "${VIEW_KEY}" "CadNavigation" 0
   ${EndIf}
+  WriteRegDWORD HKCU "${VIEW_KEY}" "NavDefaultOn" 1
   ${If} ${SectionIsSelected} ${SecOrbit}
     WriteRegDWORD HKCU "${VIEW_KEY}" "OrbitAtCursor" 1
   ${Else}

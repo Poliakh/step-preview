@@ -74,13 +74,13 @@ static LRESULT CALLBACK proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
    SendMessage(child,WM_RBUTTONDOWN,MK_RBUTTON,MAKELPARAM(200,200));SendMessage(child,WM_MOUSEMOVE,MK_RBUTTON,MAKELPARAM(260,230));SendMessage(child,WM_RBUTTONUP,0,MAKELPARAM(260,230));stage=7;
   }else if(stage==7){
    // Right-drag moves the model only with CAD navigation turned on.
-   DWORD cad=0,size=sizeof(cad);RegGetValueW(HKEY_CURRENT_USER,L"Software\\AppDataLow\\A3D STEP Preview",L"CadNavigation",RRF_RT_REG_DWORD,nullptr,&cad,&size);cadOn=cad!=0;
+   DWORD cad=0,size=sizeof(cad);if(RegGetValueW(HKEY_CURRENT_USER,L"Software\\AppDataLow\\A3D STEP Preview",L"CadNavigation",RRF_RT_REG_DWORD,nullptr,&cad,&size)!=ERROR_SUCCESS)cad=1;cadOn=cad!=0;  // on when not stored
    save(child,output+L"\\right-drag.bmp",pixels);size_t changed=0;for(size_t i=0;i<pixels.size();++i)if(pixels[i]!=before[i])++changed;
    if(cad && changed<1000){finish(hwnd,"FAIL: right-drag did not move the model with CAD navigation on",7);return 0;}
    if(!cad && changed>1000){finish(hwnd,"FAIL: right-drag changed the view with CAD navigation off",7);return 0;}
    // Rotation about the cursor: press on the model away from its centre and drag without
    // letting go; the pivot mark must still be under the pressed point.
-   DWORD orbit=0;size=sizeof(orbit);RegGetValueW(HKEY_CURRENT_USER,L"Software\\AppDataLow\\A3D STEP Preview",L"OrbitAtCursor",RRF_RT_REG_DWORD,nullptr,&orbit,&size);
+   DWORD orbit=0;size=sizeof(orbit);if(RegGetValueW(HKEY_CURRENT_USER,L"Software\\AppDataLow\\A3D STEP Preview",L"OrbitAtCursor",RRF_RT_REG_DWORD,nullptr,&orbit,&size)!=ERROR_SUCCESS)orbit=1;
    SendMessage(child,WM_KEYDOWN,VK_HOME,0);
    if(!orbit){SendMessage(child,WM_KEYDOWN,'P',0);orbitToggled=true;}
    RECT r;GetClientRect(child,&r);int w=r.right,h=r.bottom;long best=-1;

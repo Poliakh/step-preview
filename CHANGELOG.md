@@ -3,6 +3,24 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [2.4.2] — 2026-12-21
+
+CAD navigation and rotation about the cursor work out of the box, and a gear menu turns them on
+and off without keys.
+
+### Added
+- A gear in the top right corner of the 3D preview. A left click opens a menu with ticks for
+  "CAD-style navigation" (`N`) and "Rotate about the cursor" (`P`); a choice there is stored as the
+  keys store it. The right button over the gear still moves the model.
+
+### Changed
+- CAD navigation (right-drag moves the model, the wheel zooms toward the cursor) and rotation about
+  the cursor are on by default. Both installer components are ticked, a silent install (`/S`) turns
+  them on, and the 3D view takes them as on when `CadNavigation` or `OrbitAtCursor` is not stored.
+- Updating from 2.4.1 or earlier turns both on once even if they are stored as 0: those versions
+  stored 0 on every install, also when nobody chose it. The installer, the keys and the gear menu now
+  also store `NavDefaultOn` = 1, and a 0 stored from then on is kept by later updates.
+
 ## [2.4.1] — 2026-12-04
 
 The rounded band around some X_T parts that 2.4.0 meant to restore is now really there.
