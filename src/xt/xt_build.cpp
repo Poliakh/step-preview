@@ -9,6 +9,7 @@
 #include <BRep_Builder.hxx>
 #include <Bnd_Box.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopoDS_Iterator.hxx>
 #include <BRep_Tool.hxx>
 #include <ElCLib.hxx>
 #include <Geom2d_BSplineCurve.hxx>
@@ -86,6 +87,37 @@ struct FixJob {
   TopoDS_Shape out;
   bool ok = false;
 };
+// Healing a face whose boundary meets the surface seam a hair's breadth from a vertex can cut
+// a sliver of an edge off into a wire of its own, a few micrometres long; the face
+// then cannot be meshed and disappears (HN4207: the wall of a counterbore). Such wires
+// bound nothing and are left out.
+TopoDS_Face dropSlivers(const TopoDS_Face& f) {
+  if (f.IsNull()) return f;
+  std::vector<TopoDS_Wire> keep;
+  bool dropped = false;
+  for (TopoDS_Iterator it(f); it.More(); it.Next()) {
+    if (it.Value().ShapeType() != TopAbs_WIRE) continue;
+    const TopoDS_Wire& w = TopoDS::Wire(it.Value());
+    // Size from points on the edge curves (a bounding box would include the tolerances).
+    int edges = 0;
+    Bnd_Box b;
+    for (TopoDS_Iterator e(w); e.More(); e.Next()) {
+      ++edges;
+      double t0, t1;
+      Handle(Geom_Curve) c = BRep_Tool::Curve(TopoDS::Edge(e.Value()), t0, t1);
+      if (c.IsNull()) { b.SetWhole(); break; }
+      for (int k = 0; k <= 4; ++k) b.Add(c->Value(t0 + (t1 - t0) * k / 4));
+    }
+    if (edges <= 2 && !b.IsVoid() && !b.IsWhole() && b.SquareExtent() < 1e-5 * 1e-5) { dropped = true; continue; }
+    keep.push_back(w);
+  }
+  if (!dropped || keep.empty()) return f;
+  TopoDS_Face out = TopoDS::Face(f.EmptyCopied());
+  BRep_Builder bb;
+  for (const TopoDS_Wire& w : keep) bb.Add(out, w);
+  return out;
+}
+
 void runFix(void* p) {
   FixJob& j = *static_cast<FixJob*>(p);
   try {
@@ -94,6 +126,14 @@ void runFix(void* p) {
     fix.SetMaxTolerance(1e-3);
     fix.Perform();
     j.out = fix.Face();
+    TopoDS_Face trimmed = j.out.IsNull() ? TopoDS_Face() : dropSlivers(TopoDS::Face(j.out));
+    if (!trimmed.IsNull() && !trimmed.IsSame(j.out)) {  // heal again: the cut left the rest of the boundary unconnected
+      ShapeFix_Face again(trimmed);
+      again.SetPrecision(1e-7);
+      again.SetMaxTolerance(1e-3);
+      again.Perform();
+      j.out = again.Face();
+    }
     j.ok = !j.out.IsNull();
   } catch (const Standard_Failure&) {
     j.ok = false;
@@ -112,6 +152,31 @@ bool guarded(void (*fn)(void*), void* ctx) {
 #else
 bool guarded(void (*fn)(void*), void* ctx) { fn(ctx); return true; }
 #endif
+
+static void dumpFace(const TopoDS_Face& F) {          
+  double u0 = 0, u1 = 0, v0 = 0, v1 = 0;
+  try { BRepTools::UVBounds(F, u0, u1, v0, v1); } catch (const Standard_Failure&) {}
+  std::fprintf(stderr, "   uv %g..%g x %g..%g\n", u0, u1, v0, v1);
+  for (TopExp_Explorer w(F, TopAbs_WIRE); w.More(); w.Next()) {
+    std::fprintf(stderr, "   wire\n");
+    for (TopExp_Explorer e(w.Current(), TopAbs_EDGE); e.More(); e.Next()) {
+      const TopoDS_Edge& E = TopoDS::Edge(e.Current());
+      double a0, a1;
+      Handle(Geom_Curve) c3 = BRep_Tool::Curve(E, a0, a1);
+      double b0, b1;
+      Handle(Geom2d_Curve) c2 = BRep_Tool::CurveOnSurface(E, F, b0, b1);
+      gp_Pnt2d p0, p1;
+      if (!c2.IsNull()) { p0 = c2->Value(b0); p1 = c2->Value(b1); }
+      gp_Pnt q0, q1;
+      if (!c3.IsNull()) { q0 = c3->Value(a0); q1 = c3->Value(a1); }
+      if (!c3.IsNull()) { gp_Pnt m = c3->Value((a0 + a1) / 2); std::fprintf(stderr, "    mid (%g %g %g)\n", m.X(), m.Y(), m.Z()); }
+      std::fprintf(stderr, "    %s %s %s t %g..%g 3d (%g %g %g)-(%g %g %g) uv (%g %g)-(%g %g) tol %g seam %d\n",
+                   E.Orientation() == TopAbs_REVERSED ? "R" : "F", c3.IsNull() ? "no3d" : c3->DynamicType()->Name(),
+                   c2.IsNull() ? "no2d" : c2->DynamicType()->Name(), a0, a1, q0.X(), q0.Y(), q0.Z(), q1.X(), q1.Y(), q1.Z(),
+                   p0.X(), p0.Y(), p1.X(), p1.Y(), BRep_Tool::Tolerance(E), (int)BRep_Tool::IsClosed(E, F));
+    }
+  }
+}
 
 struct NurbsData {
   int degree = 0, nPoles = 0, dim = 0;  // dim: coordinates per pole, without the weight
@@ -407,13 +472,19 @@ class Builder {
   }
 
   // Interpolating B-spline through points, skipping near duplicates.
-  static Handle(Geom_Curve) through(const std::vector<gp_Pnt>& in, const std::vector<double>* params = nullptr) {
+  // closed: the points run round a ring (the last equals the first) and the curve is made
+  // periodic, so an edge on it can pass over the point where the ring starts.
+  static Handle(Geom_Curve) through(const std::vector<gp_Pnt>& in, const std::vector<double>* params = nullptr, bool closed = false) {
     std::vector<gp_Pnt> pts;
     std::vector<double> prm;
     for (size_t i = 0; i < in.size(); ++i) {
       if (!pts.empty() && pts.back().Distance(in[i]) < 1e-9) continue;
       pts.push_back(in[i]);
       if (params) prm.push_back((*params)[i]);
+    }
+    if (closed) {
+      while (pts.size() > 1 && pts.back().Distance(pts.front()) < 1e-9) pts.pop_back();
+      if (pts.size() < 3) closed = false;
     }
     if (pts.size() < 2) return nullptr;
     Handle(TColgp_HArray1OfPnt) arr = new TColgp_HArray1OfPnt(1, (int)pts.size());
@@ -423,9 +494,9 @@ class Builder {
       if (params) {
         Handle(TColStd_HArray1OfReal) pa = new TColStd_HArray1OfReal(1, (int)prm.size());
         for (size_t i = 0; i < prm.size(); ++i) pa->SetValue((int)i + 1, prm[i]);
-        ip.reset(new GeomAPI_Interpolate(arr, pa, Standard_False, 1e-9));
+        ip.reset(new GeomAPI_Interpolate(arr, pa, closed, 1e-9));
       } else {
-        ip.reset(new GeomAPI_Interpolate(arr, Standard_False, 1e-9));
+        ip.reset(new GeomAPI_Interpolate(arr, closed, 1e-9));
       }
       ip->Perform();
       if (ip->IsDone()) return ip->Curve();
@@ -449,7 +520,11 @@ class Builder {
       if (std::isnan(x) || std::isnan(y) || std::isnan(z)) continue;
       pts.emplace_back(x, y, z);
     }
-    return through(pts);
+    // A closed intersection (a ring round a cylinder, say) is built periodic: as an open
+    // curve, an edge that runs over the ring's start point would take the other part of the
+    // ring (HN4207: a 90-degree slot wall came out as 270 degrees).
+    const bool closed = pts.size() > 3 && pts.front().Distance(pts.back()) < 1e-9;
+    return through(pts, nullptr, closed);
   }
 
   gp_Pnt2d mapUV(const Surf& s, double u, double v) const {
@@ -767,6 +842,9 @@ class Builder {
     if (c.IsNull()) return false;
     const bool fwd = node(ci)->chr("sense") != '-';
 
+    if (dbgE && fp)
+      std::fprintf(stderr, "   fin %d sense %c vertex %d | other %d sense %c vertex %d\n", e->ptr("halfedge"), fp->chr("sense"), fp->ptr("vertex"),
+                   fo ? fp->ptr("other") : 0, fo ? fo->chr("sense") : '?', fo ? fo->ptr("vertex") : 0);
     // The positive fin's vertex ends the edge, the other fin's vertex starts it.
     int vEnd = fp ? fp->ptr("vertex") : 0;
     int vStart = fo ? fo->ptr("vertex") : 0;
@@ -856,6 +934,9 @@ class Builder {
       }
       if (std::fabs(t1 - t0) < 1e-12) return false;
     }
+    if (dbgE)
+      std::fprintf(stderr, "   curve %g..%g%s ends %g apart, t %g..%g fwd %d flipped %d\n", c->FirstParameter(), c->LastParameter(),
+                   periodic ? " periodic" : "", c->Value(c->FirstParameter()).Distance(c->Value(c->LastParameter())), t0, t1, (int)fwd, (int)flipped);
     TopoDS_Edge E;
     B_.MakeEdge(E, c, tol);
     B_.Add(E, V0.Oriented(TopAbs_FORWARD));
@@ -925,6 +1006,7 @@ class Builder {
         const Node* fin = node(fi, T_FIN);
         if (!fin) break;
         TopoDS_Edge E;
+        if (dbg && std::getenv("XT_FACE") && std::atoi(std::getenv("XT_FACE")) == idx) std::fprintf(stderr, "  fin %d edge %d\n", fi, fin->ptr("edge"));
         if (fin->ptr("edge") && edge(fin->ptr("edge"), E)) {
           B_.Add(W, fin->chr("sense") == '-' ? E.Reversed() : E);
           ++nEdges;
@@ -944,6 +1026,7 @@ class Builder {
     if (wires == 0 && (xtLoops > 0 || (sn->type != T_SPHERE && sn->type != T_TORUS))) return TopoDS_Shape();
     TopoDS_Shape result;
     if (dbg) { std::fprintf(stderr, "  loops=%d wires=%d occtSame=%d -> ShapeFix\n", xtLoops, wires, (int)occtSame); std::fflush(stderr); }
+    if (dbg && std::getenv("XT_FACE") && std::atoi(std::getenv("XT_FACE")) == idx) dumpFace(F);
     if (const char* skip = std::getenv("XT_NOFIX")) {  // diagnostics: faces to leave unhealed
       if (std::string(",") + skip + "," == "," + std::to_string(idx) + "," || std::string(skip) == "*") {
         cnt.built++;
@@ -1091,6 +1174,10 @@ class Builder {
       // (the renderer meshes the whole shape) can loop for minutes inside OCCT.
       TopLoc_Location loc;
       if (BRep_Tool::Triangulation(TopoDS::Face(f.first), loc).IsNull()) {
+        if (std::getenv("XT_DEBUG")) {
+          std::fprintf(stderr, "body %d: face %zu (%s) not meshed\n", idx, f.second, st_.builtFaces[f.second].second.c_str());
+          dumpFace(TopoDS::Face(f.first));
+        }
         dropFace(f.second, st_.droppedUnmeshed);
         continue;
       }

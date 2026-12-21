@@ -3,6 +3,18 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- X_T: an edge on a closed intersection curve (a ring round a cylinder, say) that runs over the
+  point where the ring starts took the other part of the ring, so a 90-degree wall came out as
+  270 degrees and the face next to it was lost. Closed intersection curves are now built periodic.
+  Seen in HN4207 (the middle counterbore had no wall and the model came out 20 mm too large) and in
+  two more SolidWorks parts, which now show every face.
+- X_T: a face whose boundary meets the cylinder seam a few micrometres from a vertex lost a sliver
+  of an edge into a wire of its own and could not be meshed (HN4207: the wall of a counterbore).
+  Such slivers are dropped and the face is healed again.
+
 ## [2.4.2] — 2026-12-21
 
 CAD navigation and rotation about the cursor work out of the box, and a gear menu turns them on
