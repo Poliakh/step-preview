@@ -3,16 +3,18 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [2.4.3] — 2026-12-23
+
+Fixes X_T models in which a hole was covered by a stray surface or lost its wall.
 
 ### Fixed
 - X_T: an edge on a closed intersection curve (a ring round a cylinder, say) that runs over the
-  point where the ring starts took the other part of the ring, so a 90-degree wall came out as
-  270 degrees and the face next to it was lost. Closed intersection curves are now built periodic.
-  Seen in HN4207 (the middle counterbore had no wall and the model came out 20 mm too large) and in
-  two more SolidWorks parts, which now show every face.
-- X_T: a face whose boundary meets the cylinder seam a few micrometres from a vertex lost a sliver
-  of an edge into a wire of its own and could not be meshed (HN4207: the wall of a counterbore).
+  point where the ring starts took the other part of the ring. The faces on that edge were drawn
+  wrongly or lost: in HN4207 a stray surface covered the middle counterbore. Closed intersection
+  curves are now built periodic. Two more SolidWorks parts get back the faces they lost to this
+  (five in one, one in the other).
+- X_T: healing a cylinder face whose seam passes a few micrometres from a vertex could cut a sliver
+  of an edge into a wire of its own, and the face could not be meshed (a hole wall in HN4207).
   Such slivers are dropped and the face is healed again.
 
 ## [2.4.2] — 2026-12-21
