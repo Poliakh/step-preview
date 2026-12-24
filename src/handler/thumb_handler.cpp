@@ -157,8 +157,11 @@ static HRESULT RunRenderer(const std::vector<char>& step, UINT size, std::vector
     SetInformationJobObject(job, JobObjectExtendedLimitInformation, &li, sizeof(li));
   }
 
+  // Normal priority. With a lower one, any program that keeps a few cores busy leaves the
+  // renderer waiting for its turn most of the time, on a 16-thread processor too: 40 small
+  // models took 11 minutes while another program used 3.5 of them.
   BOOL ok = CreateProcessW(exe.c_str(), cmd, nullptr, nullptr, TRUE,
-                           CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT,
+                           CREATE_NO_WINDOW | NORMAL_PRIORITY_CLASS | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT,
                            nullptr, nullptr, &si, &pi);
   DWORD err = GetLastError();
   DeleteProcThreadAttributeList(sx.lpAttributeList);

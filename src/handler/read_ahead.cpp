@@ -7,6 +7,7 @@
 #include <shlwapi.h>
 #include <shobjidl.h>
 #include <wrl/client.h>
+#include <algorithm>
 #include <deque>
 #include <mutex>
 #include <set>
@@ -17,7 +18,7 @@ using Microsoft::WRL::ComPtr;
 
 namespace {
 
-const int kWorkers = 3;             // plus the file Explorer itself waits for
+const int kWorkers = 3;             // at most, plus the file Explorer itself waits for
 const size_t kAhead = 60;           // files after the current one: a few screens of large icons
 const size_t kAheadOnBattery = 12;
 const int kMaxItems = 5000;         // folders beyond this are left alone
@@ -39,6 +40,11 @@ struct State {
   bool wantStep = false, wantXt = false;  // kinds of files Windows has asked us for
   DrawAheadFn draw = nullptr;
 };
+// Leaves most of a small processor to the user's programs.
+int workerLimit() {
+  static const int n = (std::max)(1, (std::min)(kWorkers, (int)GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) / 4));
+  return n;
+}
 State& S() { static State* s = new State; return *s; }  // never destroyed: threads may outlive statics
 
 bool isStep(const wchar_t* p) {
@@ -69,9 +75,11 @@ std::wstring locationOf(IWebBrowser2* w) {
   return s;
 }
 
-bool memoryIsShort() {
+// Is there memory to spare for drawing a file of this size? The renderer takes up to about
+// 150 MB for a 14 MB file and 900 MB for a 97 MB one.
+bool memoryFor(ULONGLONG bytes) {
   MEMORYSTATUSEX ms = {sizeof(ms)};
-  return !GlobalMemoryStatusEx(&ms) || ms.dwMemoryLoad > 80;
+  return GlobalMemoryStatusEx(&ms) && ms.ullAvailPhys > (512ull << 20) + bytes * 10;
 }
 
 // Full paths of the CAD files in the window, in the order shown; empty unless the window
@@ -129,14 +137,14 @@ DWORD WINAPI Worker(LPVOID) {
       if (!s.seen.insert(path + L"|" + std::to_wstring(cx)).second) continue;
     }
     ULONGLONG b = 0;
-    if (memoryIsShort() || !window || locationOf(window.Get()) != location) {
-      // Out of memory, or the user went elsewhere: drop the rest.
+    if (!window || locationOf(window.Get()) != location) {
+      // The user went elsewhere: drop the rest.
       std::lock_guard<std::mutex> l(s.m);
       s.seen.erase(path + L"|" + std::to_wstring(cx));
       if (s.location == location) s.queue.clear();
       continue;
     }
-    if (usable(path.c_str(), b) && b <= kMaxBytes) s.draw(path.c_str(), cx);
+    if (usable(path.c_str(), b) && b <= kMaxBytes && memoryFor(b)) s.draw(path.c_str(), cx);
   }
   CoUninitialize();
   ModuleRelease();
@@ -173,7 +181,7 @@ void Scout(const std::wstring& name, ULONGLONG bytes) {
     s.seen.insert(files[at] + tail);  // Explorer is waiting for this one already
     for (size_t k = at + 1; k < files.size() && k <= at + ahead; ++k)
       if ((isStep(files[k].c_str()) ? s.wantStep : s.wantXt) && !s.seen.count(files[k] + tail)) s.queue.push_back(files[k]);
-    while (s.workers < kWorkers && s.workers < (int)s.queue.size()) {
+    while (s.workers < workerLimit() && s.workers < (int)s.queue.size()) {
       ModuleAddRef();
       HANDLE t = CreateThread(nullptr, 0, Worker, nullptr, 0, nullptr);
       if (!t) { ModuleRelease(); break; }

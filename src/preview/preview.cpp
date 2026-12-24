@@ -163,7 +163,7 @@ class Preview final:public IPreviewHandler,public IInitializeWithStream,public I
     BOOL ok=FALSE;
     {
       std::lock_guard<std::mutex> lock(mutex);
-      if(!cancel)ok=CreateProcessW(exe.c_str(),cmd.data(),nullptr,nullptr,TRUE,EXTENDED_STARTUPINFO_PRESENT|CREATE_NO_WINDOW|CREATE_SUSPENDED|BELOW_NORMAL_PRIORITY_CLASS,nullptr,nullptr,&si.StartupInfo,&pi);
+      if(!cancel)ok=CreateProcessW(exe.c_str(),cmd.data(),nullptr,nullptr,TRUE,EXTENDED_STARTUPINFO_PRESENT|CREATE_NO_WINDOW|CREATE_SUSPENDED|NORMAL_PRIORITY_CLASS,nullptr,nullptr,&si.StartupInfo,&pi);
       if(ok)child=pi.hProcess;
     }
     DeleteProcThreadAttributeList(si.lpAttributeList);

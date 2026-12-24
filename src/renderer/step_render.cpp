@@ -537,8 +537,8 @@ std::string readStdin() {
 
 #ifdef _WIN32
 // Explorer's helpers have no window, so Windows runs them, and what they start, in its
-// power saving mode ("EcoQoS": slow cores, low clock). That more than doubles the time of a
-// picture somebody is waiting for. The low priority set by the caller stays.
+// power saving mode ("EcoQoS": slow cores, low clock). That can double the time of a
+// picture somebody is waiting for.
 void leavePowerSaving() {
   PROCESS_POWER_THROTTLING_STATE st = {};
   st.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
