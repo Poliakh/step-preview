@@ -3,6 +3,23 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+Thumbnails appear several times faster.
+
+### Added
+- Read-ahead: Explorer asks for one thumbnail at a time, so the files after it in the window are
+  now drawn meanwhile, up to four at once. It stops when the window is closed or shows another
+  folder, when memory runs short, and skips online-only files and files over 150 MB.
+- A thumbnail cache of our own in `%LOCALAPPDATA%Low\A3D STEP Preview\thumbs` (at most 200 MB, the
+  longest unused pictures go first). It goes by the contents of a file, so copied, moved and
+  renamed models, and all models after a disk cleanup, need no second drawing.
+
+### Changed
+- The renderer and the 3D preview leave Windows' power saving mode for background programs, which
+  more than doubled the time per file.
+- `tools/thumb_bench.cpp` times thumbnails requested through Windows.
+
 ## [2.4.3] — 2026-12-23
 
 Fixes X_T models in which a hole was covered by a stray surface or lost its wall.

@@ -1,9 +1,12 @@
 // stepthumb-render: reads a STEP file and renders an isometric thumbnail.
 //
 // Usage:
-//   stepthumb-render <input.step | -> <output.tga | -> [size]
+//   stepthumb-render <input.step | -> <output.tga | -> [size] [more sizes]
 //     "-" as input  : STEP data is read from stdin
 //     "-" as output : 32-bit TGA (BGRA, top-left origin) is written to stdout
+//     more sizes    : e.g. "96,1024". Pictures in these sizes follow the first one, so
+//                     that the caller can keep them (above 256 only if reading was slow).
+//     A picture of a model cut short by the time limit has 1 in the TGA x-origin field.
 //     "--view <hwnd>" as output : no picture; the model is shown in an interactive
 //                       OpenGL window created as a child of <hwnd> (the preview pane;
 //                       step-mesh.exe only, see src/renderer/mesh_view.cpp). "ready" is
@@ -129,6 +132,7 @@ std::string exeDir() {
 // The callers kill this process after 45 s (thumbnail) or 60 s (preview); when the
 // time is up, the bodies converted so far are shown instead of nothing.
 static double g_xtSeconds = 28;
+static bool g_partial = false;  // the time ran out: the model is not complete
 static const auto g_start = std::chrono::steady_clock::now();
 
 // Parasolid transmit file (.x_t / .x_b): own reader (src/xt) + OCCT geometry.
@@ -156,6 +160,7 @@ bool readXt(const std::string& in, std::string& data, TopoDS_Shape& shape) {
     std::fprintf(stderr, "X_T: %s\n", err.c_str());
     return false;
   }
+  g_partial = stats.timedOut;
   return true;
 }
 
@@ -176,7 +181,9 @@ bool readStep(const std::string& in, std::string& data, TopoDS_Shape& shape, boo
         low.find("inventor") != std::string::npos;
   if (xt::looksLikeXt(head)) return readXt(in, data, shape);
 
-  STEPControl_Reader reader;
+  // Never freed: taking the reader's data apart costs up to a second on a large file,
+  // and this process ends right after the picture anyway.
+  STEPControl_Reader& reader = *new STEPControl_Reader;
   // A fixed, coarse-ish precision (0.01 mm) makes shape healing during transfer
   // dramatically faster on large files (30 s -> 2.5 s on a 11 MB part); this is
   // far below what a 256 px thumbnail can show.
@@ -184,12 +191,14 @@ bool readStep(const std::string& in, std::string& data, TopoDS_Shape& shape, boo
   Interface_Static::SetRVal("read.precision.val", 0.01);
   IFSelect_ReturnStatus st;
   if (in == "-") {
-    std::istringstream is(data);
+    std::istringstream is(std::move(data));
     st = reader.ReadStream("stdin.step", is);
   } else {
     st = reader.ReadFile(in.c_str());
   }
   if (st != IFSelect_RetDone) return false;
+  if (std::getenv("STEPTHUMB_PROFILE"))
+    std::fprintf(stderr, "[%7.2fs] parsed (since start)\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - g_start).count());
   reader.TransferRoots();
   shape = reader.OneShape();
   return !shape.IsNull();
@@ -491,6 +500,7 @@ bool render(const Mesh& m, bool yUp, int size, std::vector<unsigned char>& bgra)
 std::string makeTga(int size, const std::vector<unsigned char>& bgra) {
   unsigned char h[18] = {0};
   h[2] = 2;                       // uncompressed true-colour
+  h[8] = g_partial ? 1 : 0;
   h[12] = size & 0xFF; h[13] = (size >> 8) & 0xFF;
   h[14] = size & 0xFF; h[15] = (size >> 8) & 0xFF;
   h[16] = 32;                     // bpp
@@ -516,6 +526,27 @@ int detachStdout() {
   if (nul >= 0) { DUP2(nul, 1); CLOSE(nul); }
   return fd;
 }
+
+// All of stdin. In blocks: byte by byte takes a noticeable part of a second on 100 MB.
+std::string readStdin() {
+  std::string data;
+  std::vector<char> buf(1 << 20);
+  while (size_t got = std::fread(buf.data(), 1, buf.size(), stdin)) data.append(buf.data(), got);
+  return data;
+}
+
+#ifdef _WIN32
+// Explorer's helpers have no window, so Windows runs them, and what they start, in its
+// power saving mode ("EcoQoS": slow cores, low clock). That more than doubles the time of a
+// picture somebody is waiting for. The low priority set by the caller stays.
+void leavePowerSaving() {
+  PROCESS_POWER_THROTTLING_STATE st = {};
+  st.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+  st.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+  st.StateMask = 0;
+  SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &st, sizeof(st));
+}
+#endif
 
 bool writeAll(int fd, const std::string& s) {
   size_t off = 0;
@@ -600,6 +631,7 @@ int main(int argc, char** argv) {
   size = std::max(16, std::min(1024, size));
 
 #ifdef _WIN32
+  leavePowerSaving();
   _setmode(_fileno(stdin), _O_BINARY);
   _setmode(_fileno(stdout), _O_BINARY);
 #endif
@@ -618,7 +650,7 @@ int main(int argc, char** argv) {
 
   try {
     std::string data;
-    if (in == "-") data.assign(std::istreambuf_iterator<char>(std::cin), std::istreambuf_iterator<char>());
+    if (in == "-") data = readStdin();
     auto T0 = std::chrono::steady_clock::now();
     const bool prof = std::getenv("STEPTHUMB_PROFILE") != nullptr;
     auto lap = [&](const char* what) {
@@ -626,7 +658,7 @@ int main(int argc, char** argv) {
       double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - T0).count();
       std::fprintf(stderr, "[%7.2fs] %s\n", s, what);
     };
-    TopoDS_Shape shape;
+    TopoDS_Shape& shape = *new TopoDS_Shape;  // not freed either, see readStep
     bool yUp = false;
     if (!readStep(in, data, shape, yUp)) { std::fprintf(stderr, "cannot read model\n"); return 3; }
     data.clear(); data.shrink_to_fit();
@@ -647,13 +679,27 @@ int main(int argc, char** argv) {
     std::vector<unsigned char> bgra;
     if (!render(mesh, yUp, size, bgra)) { std::fprintf(stderr, "nothing to render\n"); return 4; }
     lap("render");
-    const std::string tga = makeTga(size, bgra);
+    std::string tga = makeTga(size, bgra);
+    // The other sizes as well, which is quick now that the model is read. Large ones take a
+    // while themselves, so they are drawn only when reading took longer still.
+    if (argc > 4) {
+      const bool slow = std::chrono::duration<double>(std::chrono::steady_clock::now() - g_start).count() > 0.7;
+      std::istringstream list(argv[4]);
+      for (std::string one; std::getline(list, one, ',');) {
+        const int more = std::max(16, std::min(1024, std::atoi(one.c_str())));
+        if (more != size && (more <= 256 || slow) && render(mesh, yUp, more, bgra)) tga += makeTga(more, bgra);
+      }
+      lap("more sizes");
+    }
     if (outFd >= 0) { if (!writeAll(outFd, tga)) return 6; }
     else {
       std::ofstream f(out, std::ios::binary);
       f.write(tga.data(), (std::streamsize)tga.size());
+      f.close();
       if (!f) return 6;
     }
+    std::fflush(stderr);
+    std::_Exit(0);  // skip taking the model apart
   } catch (const Standard_Failure& e) {
     std::fprintf(stderr, "OCCT error: %s\n", e.GetMessageString());
     return 5;
