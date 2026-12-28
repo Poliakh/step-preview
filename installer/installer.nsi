@@ -275,7 +275,7 @@ Section "$(SEC_THUMB)" SecThumb
 
   WriteRegStr HKLM "Software\Classes\CLSID\${THUMB_CLSID}" "" "${THUMB_NAME}"
   WriteRegStr HKLM "Software\Classes\CLSID\${THUMB_CLSID}\InprocServer32" "" "$INSTDIR\stepthumb.dll"
-  WriteRegStr HKLM "Software\Classes\CLSID\${THUMB_CLSID}\InprocServer32" "ThreadingModel" "Apartment"
+  WriteRegStr HKLM "Software\Classes\CLSID\${THUMB_CLSID}\InprocServer32" "ThreadingModel" "Both"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Approved" "${THUMB_CLSID}" "${THUMB_NAME}"
   !insertmacro RegisterExt ".step" "${THUMB_IID}" "${THUMB_CLSID}" "Thumb"
   !insertmacro RegisterExt ".stp"  "${THUMB_IID}" "${THUMB_CLSID}" "Thumb"
@@ -462,6 +462,8 @@ Section "Uninstall"
   DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\PreviewHandlers" "${PREV_CLSID}"
   DeleteRegKey HKLM "${APP_KEY}"
   DeleteRegKey HKCU "${VIEW_KEY}"
+  ; Pictures kept by the thumbnail handler
+  RMDir /r "$PROFILE\AppData\LocalLow\A3D STEP Preview\thumbs"
   DeleteRegKey /ifempty HKLM "Software\A3D"
   DeleteRegKey HKLM "${UNINST_KEY}"
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
