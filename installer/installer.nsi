@@ -14,7 +14,7 @@ Unicode true
 !include "Sections.nsh"
 
 !ifndef VERSION
-  !define VERSION "2.4.3"
+  !define VERSION "2.5.0"
 !endif
 !define PAYLOAD "payload"
 

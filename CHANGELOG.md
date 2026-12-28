@@ -3,7 +3,7 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [2.5.0] — 2026-12-28
 
 Thumbnails appear several times faster.
 
@@ -16,9 +16,9 @@ Thumbnails appear several times faster.
   renamed models, and all models after a disk cleanup, need no second drawing.
 
 ### Changed
-- The renderer and the 3D preview run at normal priority. At the lower one the renderer hardly got any processor time while
-  another program was busy: 40 small models took 11 minutes on a 16-thread processor of which
-  3.5 were in use.
+- The renderer and the 3D preview run at normal priority. At the lower one the renderer hardly got
+  any processor time while another program was busy: 40 small models took 11 minutes on a 16-thread
+  processor of which 3.5 were in use.
 - The renderer and the 3D preview leave Windows' power saving mode for background programs, which
   could double the time per file.
 - `tools/thumb_bench.cpp` times thumbnails requested through Windows.
